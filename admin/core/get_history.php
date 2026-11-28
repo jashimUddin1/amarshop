@@ -12,6 +12,20 @@ header('Content-Type: application/json; charset=utf-8');
 $type = is_string($_GET['type'] ?? null) ? trim($_GET['type']) : '';
 $id   = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 
+// Product history is restricted to CEO and MD
+if (
+    $type === 'product' &&
+    !admin_can_manage_role_permissions($_SESSION['user_role'] ?? '')
+) {
+    http_response_code(403);
+
+    echo json_encode([
+        'error' => 'You do not have permission to view product history.'
+    ]);
+
+    exit;
+}
+
 if (!$id || $id <= 0 || !in_array($type, ['staff', 'product'], true)) {
     http_response_code(400);
     echo json_encode(['error' => 'Invalid request.']);

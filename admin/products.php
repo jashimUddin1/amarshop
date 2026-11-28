@@ -3,6 +3,11 @@ require_once 'auth/config.php';
 require_admin();
 $csrf_token = csrf_token();
 
+// Only CEO and MD can view Product History.
+$can_view_product_history = admin_can_manage_role_permissions(
+    $_SESSION['user_role'] ?? ''
+);
+
 $page_title = "Manage Products";
 $current_page = "products";
 
@@ -146,6 +151,7 @@ include_once 'includes/header.php';
                     <i class="bi bi-trash"></i>
                   </button>
 
+                  <?php if ($can_view_product_history): ?>
                   <div class="dropdown d-inline-block ms-1">
                     <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="dropdown" aria-expanded="false" title="More options">
                       <i class="bi bi-three-dots-vertical"></i>
@@ -153,12 +159,13 @@ include_once 'includes/header.php';
                     <ul class="dropdown-menu dropdown-menu-end">
                       <li>
                         <button class="dropdown-item" type="button"
-                          onclick="openProductHistoryModal(<?= $row['id']; ?>, <?= htmlspecialchars(json_encode($row['name']), ENT_QUOTES, 'UTF-8'); ?>)">
+                          onclick="openProductHistoryModal(<?= (int)$row['id']; ?>, <?= htmlspecialchars(json_encode($row['name']), ENT_QUOTES, 'UTF-8'); ?>)">
                           <i class="bi bi-clock-history me-2 text-secondary"></i>History
                         </button>
                       </li>
                     </ul>
                   </div>
+                  <?php endif; ?>
 
                   <!-- Edit Modal -->
                   <div class="modal fade text-start" id="editProductModal<?= $row['id']; ?>" tabindex="-1">
@@ -484,6 +491,7 @@ include_once 'includes/header.php';
 
 <?php include_once 'includes/footer.php'; ?>
 
+<?php if ($can_view_product_history): ?>
 <!-- Product History Modal -->
 <div class="modal fade" id="productHistoryModal" tabindex="-1" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-scrollable">
@@ -534,3 +542,4 @@ function openProductHistoryModal(id, name) {
     .catch(() => { document.getElementById('productHistoryModalBody').innerHTML = '<div class="alert alert-danger">Failed to load history.</div>'; });
 }
 </script>
+<?php endif; ?>
