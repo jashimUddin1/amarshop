@@ -1,18 +1,23 @@
-<?php
+<?php //admin/categories.php
 require_once 'auth/config.php';
 require_admin();
 
 $page_title = "Manage Categories";
 $current_page = "category";
 
-$categories_stmt =$pdo->query("SELECT * FROM categories ORDER BY id ASC");
-$categories =$categories_stmt->fetchAll(PDO::FETCH_ASSOC);
+$categories_stmt = $pdo->query("SELECT * FROM categories ORDER BY id ASC");
+$categories = $categories_stmt->fetchAll(PDO::FETCH_ASSOC);
 
 include_once 'includes/header.php';
 ?>
 
 <div class="my-4 px-2 flex-shrink-0">
-  <h2 class="h3 mb-3 text-center">Category Management</h2>
+  <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-3">
+    <h2 class="h3 mb-0">Category Management</h2>
+    <a href="all_category_count.php" class="btn btn-outline-success">
+      <i class="bi bi-bar-chart"></i> All Category Summary
+    </a>
+  </div>
   <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap">
     <input type="search" id="categorySearchInput" class="form-control" style="width: min(16rem, 100%);" placeholder="Search categories..." aria-label="Search categories" oninput="searchCategoryTable()">
     <button class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#addCategoryModal">
@@ -36,7 +41,7 @@ include_once 'includes/header.php';
   </div>
 <?php endif; ?>
 
-<div class="card border-0 shadow-sm flex-grow-1 overflow-hidden">
+<div class="card border-0 shadow-sm flex-grow-1 overflow-hidden mx-2 mb-3">
   <div class="card-body p-0 h-100">
     <div class="table-responsive h-100 overflow-y-auto">
       <table class="table table-hover align-middle mb-0">
@@ -52,15 +57,28 @@ include_once 'includes/header.php';
         <tbody>
           <?php if (!empty($categories)): ?>
           <?php foreach ($categories as $cat): ?>
-            <?php $search_text = implode(' ', [$cat['id'], $cat['name'] ?? '', $cat['sub_category'] ?? '']); ?>
+            <?php
+              $search_text = implode(' ', [$cat['id'], $cat['name'] ?? '', $cat['sub_category'] ?? '']);
+              $cat_url = 'category_details.php?category=' . urlencode(strtolower(trim($cat['name'])));
+            ?>
             <tr id="category-row-<?= $cat['id']; ?>" data-search="<?= htmlspecialchars($search_text, ENT_QUOTES); ?>">
               <td><?= $cat['id']; ?></td>
               <td>
-                <img src="../uploads/categories/<?= htmlspecialchars($cat['category_photo'] ?: 'default-avatar.svg'); ?>" alt="<?= htmlspecialchars($cat['name']); ?> category" style="width: 40px; height: 40px; object-fit: cover; border-radius: 4px;">
+                <a href="<?= $cat_url; ?>">
+                  <img src="../uploads/categories/<?= htmlspecialchars($cat['category_photo'] ?: 'default-avatar.svg'); ?>" alt="<?= htmlspecialchars($cat['name']); ?> category" style="width: 40px; height: 40px; object-fit: cover; border-radius: 4px;">
+                </a>
               </td>
-              <td class="fw-bold"><?= htmlspecialchars($cat['name']); ?></td>
+              <td class="fw-bold">
+                <a href="<?= $cat_url; ?>" class="text-decoration-none text-body">
+                  <?= htmlspecialchars($cat['name']); ?>
+                </a>
+              </td>
               <td><?= htmlspecialchars($cat['sub_category'] ?? 'N/A'); ?></td>
-              <td class="text-end">
+              <td class="text-end text-nowrap">
+                <!-- Details Link Button -->
+                <a href="<?= $cat_url; ?>" class="btn btn-sm btn-outline-info me-1">
+                  <i class="bi bi-eye"></i> Details
+                </a>
                 <!-- Edit Button -->
                 <button class="btn btn-sm btn-outline-warning me-1" data-bs-toggle="modal" data-bs-target="#editCategoryModal<?= $cat['id']; ?>">
                   <i class="bi bi-pencil-square"></i> Edit
@@ -157,84 +175,88 @@ include_once 'includes/header.php';
 
 <!-- Scripts -->
 <script>
- function deleteCategory(id) {
-    if (confirm('Are you sure you want to delete this category?')) {
-        fetch(`core/category_delete.php?id=${id}`)
-            .then(res => res.json())
-            .then(data => {
-                if (data.status === 'success') {
-                    document.getElementById(`category-row-${id}`).remove();
-                    showAlert('Category deleted successfully!', 'success');
-                } else {
-                    showAlert(data.message || 'Failed to delete category', 'danger');
-                }
-            })
-            .catch(err => console.error(err));
-    }
+function deleteCategory(id) {
+  if (confirm('Are you sure you want to delete this category?')) {
+    fetch(`core/category_delete.php?id=${id}`)
+      .then(res => res.json())
+      .then(data => {
+        if (data.status === 'success') {
+          document.getElementById(`category-row-${id}`)?.remove();
+          showAlert('Category deleted successfully!', 'success');
+        } else {
+          showAlert(data.message || 'Failed to delete category', 'danger');
+        }
+      })
+      .catch(err => {
+        console.error(err);
+        showAlert('Something went wrong while deleting!', 'danger');
+      });
+  }
 }
 
 function showAlert(message, type) {
-    const alertBox = document.createElement('div');
-    alertBox.className = `alert alert-${type} alert-dismissible fade show mx-2 my-2`;
-    alertBox.innerHTML = `
-        ${message}
-        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-    `;
-    const container = document.querySelector('.d-flex.justify-content-between');
+  const alertBox = document.createElement('div');
+  alertBox.className = `alert alert-${type} alert-dismissible fade show mx-2 my-2`;
+  alertBox.innerHTML = `
+    ${message}
+    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+  `;
+  const container = document.querySelector('.d-flex.justify-content-between');
+  if (container && container.parentNode) {
     container.parentNode.insertBefore(alertBox, container.nextSibling);
-    setTimeout(() => { alertBox.remove(); }, 3000);
+  }
+  setTimeout(() => { alertBox.remove(); }, 3000);
 }
 
 function updateCategory(event, id) {
-    event.preventDefault();
-    const form = document.getElementById(`editCategoryForm${id}`);
-    const formData = new FormData(form);
+  event.preventDefault();
+  const form = document.getElementById(`editCategoryForm${id}`);
+  const formData = new FormData(form);
 
-    fetch('core/category_edit.php', {
-        method: 'POST',
-        body: formData
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.status === 'success') {
-            alert(data.message);
-            location.reload();
-        } else {
-            alert(data.message);
-        }
-    })
-    .catch(error => {
-        console.error('Error:', error);
-        alert('Something went wrong!');
-    });
-}
-</script>
-<script>
-function previewCategoryPhoto(input) {
-    const preview = document.getElementById('newCategoryPhotoPreview');
-    if (input.files && input.files[0]) {
-        preview.src = URL.createObjectURL(input.files[0]);
+  fetch('core/category_edit.php', {
+    method: 'POST',
+    body: formData
+  })
+  .then(response => response.json())
+  .then(data => {
+    if (data.status === 'success') {
+      alert(data.message);
+      location.reload();
     } else {
-        preview.src = '../uploads/categories/default-avatar.svg';
+      alert(data.message || 'Failed to update category');
     }
+  })
+  .catch(error => {
+    console.error('Error:', error);
+    alert('Something went wrong!');
+  });
+}
+
+function previewCategoryPhoto(input) {
+  const preview = document.getElementById('newCategoryPhotoPreview');
+  if (input.files && input.files[0]) {
+    preview.src = URL.createObjectURL(input.files[0]);
+  } else {
+    preview.src = '../uploads/categories/default-avatar.svg';
+  }
 }
 
 function searchCategoryTable() {
-    const input = document.getElementById('categorySearchInput');
-    const categoryRows = document.querySelectorAll('tr[id^="category-row-"]');
-    const emptyState = document.getElementById('categorySearchEmpty');
-    const query = input.value.trim().toLocaleLowerCase();
-    let visibleCount = 0;
+  const input = document.getElementById('categorySearchInput');
+  const categoryRows = document.querySelectorAll('tr[id^="category-row-"]');
+  const emptyState = document.getElementById('categorySearchEmpty');
+  const query = input.value.trim().toLocaleLowerCase();
+  let visibleCount = 0;
 
-    categoryRows.forEach(row => {
-        const matches = (row.dataset.search || '').toLocaleLowerCase().includes(query);
-        row.style.display = matches ? '' : 'none';
-        if (matches) visibleCount++;
-    });
+  categoryRows.forEach(row => {
+    const matches = (row.dataset.search || '').toLocaleLowerCase().includes(query);
+    row.style.display = matches ? '' : 'none';
+    if (matches) visibleCount++;
+  });
 
-    if (emptyState) {
-        emptyState.classList.toggle('d-none', visibleCount > 0 || categoryRows.length === 0);
-    }
+  if (emptyState) {
+    emptyState.classList.toggle('d-none', visibleCount > 0 || categoryRows.length === 0);
+  }
 }
 </script>
 

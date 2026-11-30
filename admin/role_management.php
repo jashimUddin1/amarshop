@@ -9,7 +9,14 @@ if (!admin_can_manage_role_permissions($actor_role)) {
 }
 
 $manageable_roles = array_values(array_diff(admin_assignable_roles($actor_role), ['CEO', 'MD']));
-$tab_options = admin_permission_tabs();
+
+// Ensure Sales, Baki List, and Invoices tabs are always available in Role Management
+$tab_options = array_merge(admin_permission_tabs(), [
+    'sales'          => 'Sales',
+    'baki_list'      => 'Baki List',
+    'sales-invoices' => 'Invoices',
+]);
+
 $csrf = csrf_token();
 $message = '';
 $message_type = '';

@@ -25,18 +25,21 @@ $pending_order_issue_count = (int)$pdo->query("SELECT COUNT(*) FROM order_issues
 
 $admin_nav_links = [
   ['key' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'speedometer2', 'href' => 'index.php'],
+  ['key' => 'sales', 'label' => 'Sales', 'icon' => 'cash-coin', 'href' => 'sales_manage.php'],
+  ['key' => 'baki_list', 'label' => 'Baki List', 'icon' => 'journal-text', 'href' => 'due_management.php'],
+  ['key' => 'sales-invoices', 'label' => 'Invoices', 'icon' => 'receipt', 'href' => 'sales_invoices.php'],
+  ['key' => 'products', 'label' => 'Products', 'icon' => 'box-seam', 'href' => 'products.php'],
+  ['key' => 'category', 'label' => 'Categories', 'icon' => 'folder-plus', 'href' => 'categories.php'],
   ['key' => 'process', 'label' => 'Process', 'icon' => 'boxes', 'href' => 'process.php'],
-  ['key' => 'orders', 'label' => 'Orders', 'icon' => 'cart-check', 'href' => 'sales.php'],
   ['key' => 'assign', 'label' => 'Assign', 'icon' => 'clipboard2-check', 'href' => 'assign.php'],
-  ['key' => 'order-requests', 'label' => 'Requests', 'icon' => 'inbox', 'href' => 'order_requests.php'],
   ['key' => 'order-issues', 'label' => 'Order Issues', 'icon' => 'exclamation-triangle', 'href' => 'order_issues.php'],
   ['key' => 'cash-collections', 'label' => 'Cash Collection', 'icon' => 'cash-coin', 'href' => 'cash_collections.php'],
   ['key' => 'collector-manage', 'label' => 'Collector Manage', 'icon' => 'person-lines-fill', 'href' => 'collector_manage.php'],
   ['key' => 'resellers', 'label' => 'Resellers', 'icon' => 'shop', 'href' => 'resellers.php'],
   ['key' => 'purchases', 'label' => 'Purchases', 'icon' => 'bag-check', 'href' => 'purchases.php'],
-  ['key' => 'products', 'label' => 'Products', 'icon' => 'box-seam', 'href' => 'products.php'],
-  ['key' => 'category', 'label' => 'Categories', 'icon' => 'folder-plus', 'href' => 'categories.php'],
   ['key' => 'collection', 'label' => 'Collections', 'icon' => 'tags', 'href' => 'collection.php'],
+  ['key' => 'orders', 'label' => 'Orders', 'icon' => 'cart-check', 'href' => 'sales.php'],
+  ['key' => 'order-requests', 'label' => 'Requests', 'icon' => 'inbox', 'href' => 'order_requests.php'],
   ['key' => 'users', 'label' => 'Users', 'icon' => 'people', 'href' => 'users.php'],
   ['key' => 'admin-users', 'label' => 'Admin Staff', 'icon' => 'person-badge', 'href' => 'admin_users.php'],
   ['key' => 'role-management', 'label' => 'Role Management', 'icon' => 'shield-lock', 'href' => 'role_management.php'],
@@ -169,7 +172,7 @@ $admin_nav_links = [
     }
 
     @media (max-width: 575.98px) {
-      .admin-toolbar > .d-flex {
+      .admin-toolbar>.d-flex {
         gap: 0.5rem !important;
       }
 
@@ -222,15 +225,15 @@ $admin_nav_links = [
       <ul class="nav nav-pills flex-column gap-1">
         <?php foreach ($admin_nav_links as $link): ?>
           <?php if (admin_can_access_tab($link['key']) && ($link['key'] !== 'admin-users' || admin_can_manage_staff((string)($_SESSION['user_role'] ?? '')))): ?>
-          <li class="nav-item">
-            <a class="nav-link <?= ($current_page ?? '') === $link['key'] ? 'active' : 'text-body'; ?>" href="<?= htmlspecialchars(base_url($link['href']), ENT_QUOTES, 'UTF-8'); ?>">
-              <i class="bi bi-<?= htmlspecialchars($link['icon'], ENT_QUOTES, 'UTF-8'); ?> me-2"></i><?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?>
-              <?php if ($link['key'] === 'process' && $orders_to_pack_count > 0): ?><span class="badge text-bg-danger ms-1"><?= $orders_to_pack_count; ?></span><?php endif; ?>
-              <?php if ($link['key'] === 'assign' && $ready_for_delivery_count > 0): ?><span class="badge text-bg-warning ms-1"><?= $ready_for_delivery_count; ?></span><?php endif; ?>
-              <?php if ($link['key'] === 'order-requests' && $pending_order_request_count > 0): ?><span class="badge text-bg-warning ms-1"><?= $pending_order_request_count; ?></span><?php endif; ?>
-              <?php if ($link['key'] === 'order-issues' && $pending_order_issue_count > 0): ?><span class="badge text-bg-danger ms-1"><?= $pending_order_issue_count; ?></span><?php endif; ?>
-            </a>
-          </li>
+            <li class="nav-item">
+              <a class="nav-link <?= ($current_page ?? '') === $link['key'] ? 'active' : 'text-body'; ?>" href="<?= htmlspecialchars(base_url($link['href']), ENT_QUOTES, 'UTF-8'); ?>">
+                <i class="bi bi-<?= htmlspecialchars($link['icon'], ENT_QUOTES, 'UTF-8'); ?> me-2"></i><?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?>
+                <?php if ($link['key'] === 'process' && $orders_to_pack_count > 0): ?><span class="badge text-bg-danger ms-1"><?= $orders_to_pack_count; ?></span><?php endif; ?>
+                <?php if ($link['key'] === 'assign' && $ready_for_delivery_count > 0): ?><span class="badge text-bg-warning ms-1"><?= $ready_for_delivery_count; ?></span><?php endif; ?>
+                <?php if ($link['key'] === 'order-requests' && $pending_order_request_count > 0): ?><span class="badge text-bg-warning ms-1"><?= $pending_order_request_count; ?></span><?php endif; ?>
+                <?php if ($link['key'] === 'order-issues' && $pending_order_issue_count > 0): ?><span class="badge text-bg-danger ms-1"><?= $pending_order_issue_count; ?></span><?php endif; ?>
+              </a>
+            </li>
           <?php endif; ?>
         <?php endforeach; ?>
         <li class="nav-item mt-2 border-top pt-2">
@@ -252,15 +255,15 @@ $admin_nav_links = [
         <ul class="nav nav-pills flex-column gap-1 px-1 pb-5">
           <?php foreach ($admin_nav_links as $link): ?>
             <?php if (admin_can_access_tab($link['key']) && ($link['key'] !== 'admin-users' || admin_can_manage_staff((string)($_SESSION['user_role'] ?? '')))): ?>
-            <li class="nav-item">
-              <a class="nav-link <?= ($current_page ?? '') === $link['key'] ? 'active' : 'text-body'; ?>" href="<?= htmlspecialchars(base_url($link['href']), ENT_QUOTES, 'UTF-8'); ?>" aria-label="<?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?>" title="<?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?>">
-                <i class="bi bi-<?= htmlspecialchars($link['icon'], ENT_QUOTES, 'UTF-8'); ?> me-2" aria-hidden="true"></i><span class="sidebar-link-label"><?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?></span>
-                <?php if ($link['key'] === 'process' && $orders_to_pack_count > 0): ?><span class="badge text-bg-danger ms-1 sidebar-badge"><?= $orders_to_pack_count; ?></span><?php endif; ?>
-                <?php if ($link['key'] === 'assign' && $ready_for_delivery_count > 0): ?><span class="badge text-bg-warning ms-1 sidebar-badge"><?= $ready_for_delivery_count; ?></span><?php endif; ?>
-                <?php if ($link['key'] === 'order-requests' && $pending_order_request_count > 0): ?><span class="badge text-bg-warning ms-1 sidebar-badge"><?= $pending_order_request_count; ?></span><?php endif; ?>
-                <?php if ($link['key'] === 'order-issues' && $pending_order_issue_count > 0): ?><span class="badge text-bg-danger ms-1 sidebar-badge"><?= $pending_order_issue_count; ?></span><?php endif; ?>
-              </a>
-            </li>
+              <li class="nav-item">
+                <a class="nav-link <?= ($current_page ?? '') === $link['key'] ? 'active' : 'text-body'; ?>" href="<?= htmlspecialchars(base_url($link['href']), ENT_QUOTES, 'UTF-8'); ?>" aria-label="<?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?>" title="<?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?>">
+                  <i class="bi bi-<?= htmlspecialchars($link['icon'], ENT_QUOTES, 'UTF-8'); ?> me-2" aria-hidden="true"></i><span class="sidebar-link-label"><?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?></span>
+                  <?php if ($link['key'] === 'process' && $orders_to_pack_count > 0): ?><span class="badge text-bg-danger ms-1 sidebar-badge"><?= $orders_to_pack_count; ?></span><?php endif; ?>
+                  <?php if ($link['key'] === 'assign' && $ready_for_delivery_count > 0): ?><span class="badge text-bg-warning ms-1 sidebar-badge"><?= $ready_for_delivery_count; ?></span><?php endif; ?>
+                  <?php if ($link['key'] === 'order-requests' && $pending_order_request_count > 0): ?><span class="badge text-bg-warning ms-1 sidebar-badge"><?= $pending_order_request_count; ?></span><?php endif; ?>
+                  <?php if ($link['key'] === 'order-issues' && $pending_order_issue_count > 0): ?><span class="badge text-bg-danger ms-1 sidebar-badge"><?= $pending_order_issue_count; ?></span><?php endif; ?>
+                </a>
+              </li>
             <?php endif; ?>
           <?php endforeach; ?>
         </ul>
