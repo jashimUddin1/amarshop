@@ -11,14 +11,31 @@ $can_view_product_history = admin_can_manage_role_permissions(
 $page_title = "Manage Products";
 $current_page = "products";
 
-
-
-// Fetch Data
-$products_stmt = $pdo->query("SELECT * FROM products ORDER BY id DESC");
-$products = $products_stmt->fetchAll(PDO::FETCH_ASSOC);
-
+// Fetch Categories & Default Category
 $categories_stmt = $pdo->query("SELECT * FROM categories ORDER BY name ASC");
 $categories = $categories_stmt->fetchAll(PDO::FETCH_ASSOC);
+
+$default_category = '';
+foreach ($categories as $cat) {
+  if ((int)($cat['is_default'] ?? 0) === 1) {
+    $default_category = (string)$cat['name'];
+    break;
+  }
+}
+
+// URL query (?category=...) overrides default; if none set, default category (or All) applies
+$selected_category = isset($_GET['category'])
+  ? trim((string)$_GET['category'])
+  : $default_category;
+
+if ($selected_category !== '' && strtolower($selected_category) !== 'all') {
+  $products_stmt = $pdo->prepare("SELECT * FROM products WHERE LOWER(TRIM(category_name)) = LOWER(?) ORDER BY id DESC");
+  $products_stmt->execute([$selected_category]);
+} else {
+  $selected_category = 'all';
+  $products_stmt = $pdo->query("SELECT * FROM products ORDER BY id DESC");
+}
+$products = $products_stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Fetch Collections Dynamically from Table
 $collections_stmt = $pdo->query("SELECT title, slug FROM collections ORDER BY id ASC");
@@ -30,15 +47,48 @@ foreach ($collections as $col) {
   $collection_map[$col['slug']] = $col['title'];
 }
 
+/**
+ * Helper to calculate Actual Price from Sell Price and Discount (%).
+ */
+function calculateActualPrice(float $sellPrice, float $discountPercent): float
+{
+  $discounted = $sellPrice - ($sellPrice * ($discountPercent / 100));
+  return max(0, round($discounted, 2));
+}
+
+/**
+ * Helper to calculate markup percentage from Purchase Price and target amount.
+ */
+function calculateMarkupPercent(float $purchasePrice, float $targetAmount): float
+{
+  if ($purchasePrice <= 0) {
+    return 0.0;
+  }
+  return round((($targetAmount - $purchasePrice) / $purchasePrice) * 100, 2);
+}
+
 include_once 'includes/header.php';
 ?>
 
 <div class="p-3 flex-shrink-0">
   <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap">
     <input type="search" id="productSearchInput" class="form-control" style="width: min(16rem, 100%);" placeholder="Search products..." aria-label="Search products" oninput="searchProductTable()">
-    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addProductModal">
-      Add Product
-    </button>
+
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <select id="productCategoryFilter" class="form-select" style="width: auto; min-width: 11rem;" aria-label="Filter by category" onchange="filterByCategory(this.value)">
+        <option value="all" <?= $selected_category === 'all' ? 'selected' : ''; ?>>All Categories</option>
+        <?php foreach ($categories as $cat): ?>
+          <?php $catName = (string)$cat['name']; ?>
+          <option value="<?= htmlspecialchars($catName, ENT_QUOTES); ?>" <?= (strcasecmp($selected_category, $catName) === 0) ? 'selected' : ''; ?>>
+            <?= htmlspecialchars($catName); ?><?= (int)($cat['is_default'] ?? 0) === 1 ? ' (Default)' : ''; ?>
+          </option>
+        <?php endforeach; ?>
+      </select>
+
+      <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addProductModal">
+        Add Product
+      </button>
+    </div>
   </div>
 </div>
 
@@ -83,6 +133,23 @@ include_once 'includes/header.php';
               <?php
               $col_key = $row['collection_name'] ?? '';
               $full_name = $collection_map[$col_key] ?? ($col_key ?: 'N/A');
+
+              $purchase_val = (float)($row['purchase_price'] ?? 0);
+              $sell_val = (float)($row['sell_price'] ?? 0);
+              $discount_val = (float)($row['discount_percent'] ?? 0);
+              $actual_val = isset($row['actual_price']) && $row['actual_price'] !== null && (float)$row['actual_price'] > 0
+                ? (float)$row['actual_price']
+                : calculateActualPrice($sell_val, $discount_val);
+
+              $reseller_tk_val = (float)($row['reseller_price'] ?? $purchase_val);
+              $reseller_pct_val = isset($row['reseller_markup_percent']) && $row['reseller_markup_percent'] !== null
+                ? (float)$row['reseller_markup_percent']
+                : calculateMarkupPercent($purchase_val, $reseller_tk_val);
+
+              $sell_pct_val = isset($row['sell_markup_percent']) && $row['sell_markup_percent'] !== null
+                ? (float)$row['sell_markup_percent']
+                : calculateMarkupPercent($purchase_val, $sell_val);
+
               $search_text = implode(' ', [
                 $row['product_code'] ?? '',
                 $row['name'] ?? '',
@@ -90,10 +157,10 @@ include_once 'includes/header.php';
                 $row['size'] ?? '',
                 $row['color'] ?? '',
                 $full_name,
-                $row['purchase_price'] ?? '',
-                $row['sell_price'] ?? '',
-                $row['discount_percent'] ?? '',
-                $row['actual_price'] ?? '',
+                $purchase_val,
+                $sell_val,
+                $discount_val,
+                $actual_val,
                 $row['stock'] ?? '',
               ]);
               ?>
@@ -104,19 +171,16 @@ include_once 'includes/header.php';
                 <td><span class="badge bg-secondary"><?= htmlspecialchars($row['product_code']); ?></span></td>
                 <td class="fw-bold"><?= htmlspecialchars($row['name']); ?></td>
                 <td><span class="badge bg-info-subtle text-info border border-info"><?= htmlspecialchars($row['category_name'] ?: 'Uncategorized'); ?></span></td>
-                <td>৳<?= number_format((float)$row['purchase_price'], 0); ?></td>
-                <td>৳<?= number_format((float)$row['sell_price'], 0); ?></td>
-                <td><?= $row['discount_percent']; ?>%</td>
-                <td class="text-success fw-bold">৳<?= number_format((float)($row['actual_price'] ?? 0), 0); ?></td>
+                <td>৳<?= number_format($purchase_val, 0); ?></td>
+                <td>৳<?= number_format($sell_val, 0); ?></td>
+                <td><?= $discount_val; ?>%</td>
+                <td class="text-success fw-bold">৳<?= number_format($actual_val, 0); ?></td>
                 <td><?= htmlspecialchars($row['size'] ?: 'N/A'); ?></td>
                 <td>
                   <?php
                   if (!empty($row['color'])) {
-                    // কমা (,) দিয়ে কালারগুলোকে আলাদা করে অ্যারেতে রূপান্তর করা
                     $colors = array_map('trim', explode(',', $row['color']));
-
                     if (count($colors) > 2) {
-                      // প্রথম ২টি কালার নিয়ে কমা দিয়ে যুক্ত করা
                       $short_color = implode(', ', array_slice($colors, 0, 2)) . '...';
                       echo '<span title="' . htmlspecialchars($row['color']) . '">' . htmlspecialchars($short_color) . '</span>';
                     } else {
@@ -158,10 +222,9 @@ include_once 'includes/header.php';
                     </button>
                     <ul class="dropdown-menu dropdown-menu-end">
                       <li>
-                        <button class="dropdown-item" type="button"
-                          onclick="openProductHistoryModal(<?= (int)$row['id']; ?>, <?= htmlspecialchars(json_encode($row['name']), ENT_QUOTES, 'UTF-8'); ?>)">
+                        <a class="dropdown-item" href="product_log.php?id=<?= (int)$row['id']; ?>">
                           <i class="bi bi-clock-history me-2 text-secondary"></i>History
-                        </button>
+                        </a>
                       </li>
                     </ul>
                   </div>
@@ -171,32 +234,32 @@ include_once 'includes/header.php';
                   <div class="modal fade text-start" id="editProductModal<?= $row['id']; ?>" tabindex="-1">
                     <div class="modal-dialog modal-lg">
                       <div class="modal-content">
-                        <form id="editProductForm<?= $row['id']; ?>" enctype="multipart/form-data" onsubmit="handleAjaxSubmit(event, 'core/product_edit_core.php', '#editProductModal<?= $row['id']; ?>')">
+                        <form id="editProductForm<?= $row['id']; ?>" class="product-entry-form" enctype="multipart/form-data" onsubmit="submitProductFormWithPhotoCheck(event, 'core/product_edit_core.php', '#editProductModal<?= $row['id']; ?>')">
                           <div class="modal-header">
                             <h5 class="modal-title">Edit Product - <?= htmlspecialchars($row['name']); ?></h5>
                             <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                           </div>
                           <div class="modal-body">
                             <input type="hidden" name="product_id" value="<?= $row['id']; ?>">
-                            <input type="hidden" name="old_main_img" value="<?= $row['main_img']; ?>">
-                            <input type="hidden" name="old_side_img1" value="<?= $row['side_img1']; ?>">
-                            <input type="hidden" name="old_side_img2" value="<?= $row['side_img2']; ?>">
-                            <input type="hidden" name="old_side_img3" value="<?= $row['side_img3']; ?>">
-                            <input type="hidden" name="old_side_img4" value="<?= $row['side_img4']; ?>">
-                            <input type="hidden" name="old_side_img5" value="<?= $row['side_img5']; ?>">
+                            <input type="hidden" name="old_main_img" value="<?= htmlspecialchars($row['main_img'] ?? ''); ?>">
+                            <input type="hidden" name="old_side_img1" value="<?= htmlspecialchars($row['side_img1'] ?? ''); ?>">
+                            <input type="hidden" name="old_side_img2" value="<?= htmlspecialchars($row['side_img2'] ?? ''); ?>">
+                            <input type="hidden" name="old_side_img3" value="<?= htmlspecialchars($row['side_img3'] ?? ''); ?>">
+                            <input type="hidden" name="old_side_img4" value="<?= htmlspecialchars($row['side_img4'] ?? ''); ?>">
+                            <input type="hidden" name="old_side_img5" value="<?= htmlspecialchars($row['side_img5'] ?? ''); ?>">
 
                             <div class="row g-3">
                               <div class="col-md-4">
                                 <label class="form-label">Product Code <span class="text-danger">*</span></label>
-                                <input type="text" name="product_code" class="form-control" value="<?= htmlspecialchars($row['product_code']); ?>" required>
+                                <input type="text" name="product_code" class="form-control step-entry" value="<?= htmlspecialchars($row['product_code']); ?>" required>
                               </div>
                               <div class="col-md-4">
                                 <label class="form-label">Product Name <span class="text-danger">*</span></label>
-                                <input type="text" name="name" class="form-control" value="<?= htmlspecialchars($row['name']); ?>" required>
+                                <input type="text" name="name" class="form-control step-entry" value="<?= htmlspecialchars($row['name']); ?>" required>
                               </div>
                               <div class="col-md-4">
                                 <label class="form-label">Category <span class="text-danger">*</span></label>
-                                <select name="category_name" class="form-select" required>
+                                <select name="category_name" class="form-select step-entry" required>
                                   <?php foreach ($categories as $cat): ?>
                                     <option value="<?= htmlspecialchars($cat['name']); ?>" <?= ($cat['name'] === $row['category_name']) ? 'selected' : ''; ?>>
                                       <?= htmlspecialchars($cat['name']); ?>
@@ -205,43 +268,58 @@ include_once 'includes/header.php';
                                 </select>
                               </div>
 
-                              <div class="col-md-3">
-                                <label class="form-label">Purchase Price <span class="text-danger">*</span></label>
-                                <input type="number" step="1" min="0" name="purchase_price" class="form-control" value="<?= (int)round((float)$row['purchase_price']); ?>" required>
+                              <div class="col-md-2">
+                                <label class="form-label">Purchase <span class="text-danger">*</span></label>
+                                <input type="number" step="0.01" min="0" name="purchase_price" class="form-control price-purchase-input step-entry" value="<?= $purchase_val; ?>" required>
                               </div>
                               <div class="col-md-3">
-                                <label class="form-label">Sell Price <span class="text-danger">*</span></label>
-                                <input type="number" step="1" min="0" name="sell_price" class="form-control" value="<?= (int)round((float)$row['sell_price']); ?>" required>
+                                <label class="form-label">Reseller (% / tk)</label>
+                                <div class="d-flex gap-1">
+                                  <input type="number" step="0.01" name="reseller_price_percent" class="form-control price-pct-input step-entry" data-target="reseller" value="<?= $reseller_pct_val; ?>" placeholder="%">
+                                  <input type="number" step="0.01" min="0" name="reseller_price_tk" class="form-control price-tk-input step-entry" data-target="reseller" value="<?= $reseller_tk_val; ?>" placeholder="tk">
+                                </div>
                               </div>
                               <div class="col-md-3">
+                                <label class="form-label">Sell (% / tk) <span class="text-danger">*</span></label>
+                                <div class="d-flex gap-1">
+                                  <input type="number" step="0.01" name="sell_price_percent" class="form-control price-pct-input step-entry" data-target="sell" value="<?= $sell_pct_val; ?>" placeholder="%">
+                                  <input type="number" step="0.01" min="0" name="sell_price_tk" class="form-control price-tk-input step-entry" data-target="sell" value="<?= $sell_val; ?>" placeholder="tk">
+                                </div>
+                              </div>
+                              <div class="col-md-2">
                                 <label class="form-label">Discount (%)</label>
-                                <input type="number" step="0.01" name="discount_percent" class="form-control" value="<?= $row['discount_percent']; ?>">
+                                <input type="number" step="0.01" min="0" max="100" name="discount_percent" class="form-control discount-pct-input step-entry" value="<?= $discount_val; ?>">
                               </div>
-                              <div class="col-md-3">
-                                <label class="form-label">Stock Quantity <span class="text-danger">*</span></label>
-                                <input type="number" name="stock" class="form-control" value="<?= $row['stock']; ?>" min="0" required>
+                              <div class="col-md-2">
+                                <label class="form-label">Actual Price</label>
+                                <input type="number" step="0.01" min="0" name="actual_price" class="form-control actual-price-input" value="<?= $actual_val; ?>" readonly>
                               </div>
 
                               <div class="col-md-4">
+                                <label class="form-label">Stock Quantity <span class="text-danger">*</span></label>
+                                <input type="number" name="stock" class="form-control step-entry" value="<?= $row['stock']; ?>" min="0" required>
+                              </div>
+                              <div class="col-md-4">
                                 <label class="form-label">Size Options</label>
-                                <input type="text" name="size" class="form-control" value="<?= htmlspecialchars($row['size']); ?>">
+                                <input type="text" name="size" class="form-control step-entry" value="<?= htmlspecialchars($row['size']); ?>">
                               </div>
                               <div class="col-md-4">
                                 <label class="form-label">Product Color</label>
-                                <input type="text" name="product_color" class="form-control" value="<?= htmlspecialchars($row['color'] ?? ''); ?>">
+                                <input type="text" name="product_color" class="form-control step-entry" value="<?= htmlspecialchars($row['color'] ?? ''); ?>">
                               </div>
+
                               <div class="col-md-4">
                                 <label class="form-label">Collection Name</label>
-                                <select name="collection_name" class="form-select">
+                                <select name="collection_name" class="form-select step-entry">
+                                  <option value="none" <?= (($row['collection_name'] ?? '') === 'none' || empty($row['collection_name'])) ? 'selected' : ''; ?>>--</option>
                                   <?php foreach ($collection_map as $col => $val): ?>
                                     <option value="<?= $col; ?>" <?= ($col === $row['collection_name']) ? 'selected' : ''; ?>><?= $val; ?></option>
                                   <?php endforeach; ?>
                                 </select>
                               </div>
-
-                              <div class="col-md-12">
+                              <div class="col-md-8">
                                 <label class="form-label">Description</label>
-                                <textarea name="description" class="form-control" rows="2"><?= htmlspecialchars($row['description']); ?></textarea>
+                                <textarea name="description" class="form-control step-entry step-last-entry" rows="2"><?= htmlspecialchars($row['description']); ?></textarea>
                               </div>
 
                               <div class="col-md-6">
@@ -264,7 +342,6 @@ include_once 'includes/header.php';
                                 </div>
                               </div>
 
-                              <!-- Side Image 2 -->
                               <div class="col-md-3">
                                 <label class="form-label">Side Image 2</label>
                                 <div class="d-flex align-items-center gap-2">
@@ -275,7 +352,6 @@ include_once 'includes/header.php';
                                 </div>
                               </div>
 
-                              <!-- Side Image 3 -->
                               <div class="col-md-3">
                                 <label class="form-label">Side Image 3</label>
                                 <div class="d-flex align-items-center gap-2">
@@ -286,7 +362,6 @@ include_once 'includes/header.php';
                                 </div>
                               </div>
 
-                              <!-- Side Image 4 -->
                               <div class="col-md-3">
                                 <label class="form-label">Side Image 4</label>
                                 <div class="d-flex align-items-center gap-2">
@@ -297,7 +372,6 @@ include_once 'includes/header.php';
                                 </div>
                               </div>
 
-                              <!-- Side Image 5 -->
                               <div class="col-md-3">
                                 <label class="form-label">Side Image 5</label>
                                 <div class="d-flex align-items-center gap-2">
@@ -307,8 +381,6 @@ include_once 'includes/header.php';
                                   <input type="file" name="side_img5" class="form-control" accept="image/*">
                                 </div>
                               </div>
-
-
                             </div>
                           </div>
                           <div class="modal-footer">
@@ -359,31 +431,11 @@ include_once 'includes/header.php';
   </div>
 </div>
 
-<script>
-  function searchProductTable() {
-    const input = document.getElementById('productSearchInput');
-    const productRows = document.querySelectorAll('tr[id^="product-row-"]');
-    const emptyState = document.getElementById('productSearchEmpty');
-    const query = input.value.trim().toLocaleLowerCase();
-    let visibleCount = 0;
-
-    productRows.forEach(row => {
-      const matches = (row.dataset.search || '').toLocaleLowerCase().includes(query);
-      row.style.display = matches ? '' : 'none';
-      if (matches) visibleCount++;
-    });
-
-    if (emptyState) {
-      emptyState.classList.toggle('d-none', visibleCount > 0 || productRows.length === 0);
-    }
-  }
-</script>
-
 <!-- Add Product Modal -->
 <div class="modal fade" id="addProductModal" tabindex="-1">
   <div class="modal-dialog modal-lg">
     <div class="modal-content">
-      <form id="addProductForm" enctype="multipart/form-data" onsubmit="handleAjaxSubmit(event, 'core/product_add_core.php', '#addProductModal')">
+      <form id="addProductForm" class="product-entry-form" enctype="multipart/form-data" onsubmit="submitProductFormWithPhotoCheck(event, 'core/product_add_core.php', '#addProductModal')">
         <div class="modal-header">
           <h5 class="modal-title">Add New Product</h5>
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
@@ -392,70 +444,85 @@ include_once 'includes/header.php';
           <div class="row g-3">
             <div class="col-md-3">
               <label class="form-label">Product Code <span class="text-danger">*</span></label>
-              <input type="text" name="product_code" class="form-control" required placeholder="PROD-101">
+              <input type="text" name="product_code" class="form-control step-entry" required placeholder="PROD-101">
             </div>
             <div class="col-md-3">
               <label class="form-label">Product Name <span class="text-danger">*</span></label>
-              <input type="text" name="name" class="form-control" required>
+              <input type="text" name="name" class="form-control step-entry" required>
             </div>
             <div class="col-md-3">
               <label class="form-label">Category <span class="text-danger">*</span></label>
-              <select name="category_name" class="form-select" required>
+              <select name="category_name" class="form-select step-entry" required>
                 <option value="" selected disabled>Select Category</option>
                 <?php foreach ($categories as $cat): ?>
-                  <option value="<?= htmlspecialchars($cat['name']); ?>"><?= htmlspecialchars($cat['name']); ?></option>
+                  <option value="<?= htmlspecialchars($cat['name']); ?>" <?= ($selected_category !== 'all' && strcasecmp($selected_category, (string)$cat['name']) === 0) ? 'selected' : ''; ?>>
+                    <?= htmlspecialchars($cat['name']); ?>
+                  </option>
                 <?php endforeach; ?>
               </select>
             </div>
             <div class="col-md-3">
               <label class="form-label">Stock Quantity <span class="text-danger">*</span></label>
-              <input type="number" name="stock" class="form-control" min="0" value="0" required>
+              <input type="number" name="stock" class="form-control step-entry" min="0" value="0" required>
             </div>
 
-
-            <div class="col-md-3">
+            <div class="col-md-2">
               <label class="form-label">Purchase Price <span class="text-danger">*</span></label>
-              <input type="number" step="1" min="0" name="purchase_price" class="form-control" placeholder="320" required>
+              <input type="number" step="0.01" min="0" name="purchase_price" class="form-control price-purchase-input step-entry" placeholder="320" required>
             </div>
+
             <div class="col-md-3">
-              <label class="form-label">Reseller Price <span class="text-danger">*</span></label>
-              <input type="number" step="1" min="0" name="reseller_price" class="form-control" placeholder="Purchase Price + 5% = 5" required>
+              <label class="form-label">Reseller Price (% / tk)</label>
+              <div class="d-flex gap-1">
+                <input type="number" step="0.01" name="reseller_price_percent" class="form-control price-pct-input step-entry" data-target="reseller" placeholder="%">
+                <input type="number" step="0.01" min="0" name="reseller_price_tk" class="form-control price-tk-input step-entry" data-target="reseller" placeholder="tk">
+              </div>
             </div>
+
             <div class="col-md-3">
-              <label class="form-label">Sell Price <span class="text-danger">*</span></label>
-              <input type="number" step="1" min="0" name="sell_price" class="form-control" placeholder="Purchase Price + 20% = 20" required>
+              <label class="form-label">Sell Price (% / tk) <span class="text-danger">*</span></label>
+              <div class="d-flex gap-1">
+                <input type="number" step="0.01" name="sell_price_percent" class="form-control price-pct-input step-entry" data-target="sell" placeholder="%">
+                <input type="number" step="0.01" min="0" name="sell_price_tk" class="form-control price-tk-input step-entry" data-target="sell" placeholder="tk">
+              </div>
             </div>
-            <div class="col-md-3">
+
+            <div class="col-md-2">
               <label class="form-label">Discount (%)</label>
-              <input type="number" step="0.01" name="discount_percent" class="form-control" value="0">
+              <input type="number" step="0.01" min="0" max="100" name="discount_percent" class="form-control discount-pct-input step-entry" value="0">
             </div>
-            
+
+            <div class="col-md-2">
+              <label class="form-label">Actual Price</label>
+              <input type="number" step="0.01" min="0" name="actual_price" class="form-control actual-price-input" value="0" readonly>
+            </div>
 
             <div class="col-md-4">
               <label class="form-label">Size Options</label>
-              <input type="text" name="size" class="form-control" placeholder="S, M, L, XL">
+              <input type="text" name="size" class="form-control step-entry" placeholder="S, M, L, XL">
             </div>
             <div class="col-md-4">
               <label class="form-label">Product Color</label>
-              <input type="text" name="product_color" class="form-control" placeholder="Red, Blue">
+              <input type="text" name="product_color" class="form-control step-entry" placeholder="Red, Blue">
             </div>
             <div class="col-md-4">
               <label class="form-label">Collection Name</label>
-              <select name="collection_name" class="form-select">
+              <select name="collection_name" class="form-select step-entry">
+                <option value="none">--</option>
                 <?php foreach ($collection_map as $col => $val): ?>
-                  <option value="<?= $col; ?>" ><?= $val; ?></option>
+                  <option value="<?= $col; ?>"><?= $val; ?></option>
                 <?php endforeach; ?>
               </select>
             </div>
 
             <div class="col-md-12">
               <label class="form-label">Description</label>
-              <textarea name="description" class="form-control" rows="2"></textarea>
+              <textarea name="description" class="form-control step-entry step-last-entry" rows="2"></textarea>
             </div>
 
             <div class="col-md-6">
-              <label class="form-label">Main Image <span class="text-danger">*</span></label>
-              <input type="file" name="main_img" class="form-control" accept="image/*" required>
+              <label class="form-label">Main Image</label>
+              <input type="file" name="main_img" class="form-control" accept="image/*">
             </div>
             <div class="col-md-6">
               <label class="form-label">Side Image 1</label>
@@ -477,7 +544,6 @@ include_once 'includes/header.php';
               <label class="form-label">Side Image 5</label>
               <input type="file" name="side_img5" class="form-control" accept="image/*">
             </div>
-
           </div>
         </div>
         <div class="modal-footer">
@@ -489,57 +555,247 @@ include_once 'includes/header.php';
   </div>
 </div>
 
-<?php include_once 'includes/footer.php'; ?>
-
-<?php if ($can_view_product_history): ?>
-<!-- Product History Modal -->
-<div class="modal fade" id="productHistoryModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog modal-lg modal-dialog-scrollable">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h5 class="modal-title"><i class="bi bi-clock-history me-2"></i>Product History — <span id="productHistoryModalName"></span></h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+<!-- Without Photo Confirmation Modal (Yes / No) -->
+<div class="modal fade" id="withoutPhotoConfirmModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+  <div class="modal-dialog modal-dialog-centered modal-sm">
+    <div class="modal-content border-0 shadow">
+      <div class="modal-header bg-warning-subtle">
+        <h6 class="modal-title fw-bold text-dark">
+          <i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>Confirm
+        </h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
-      <div class="modal-body" id="productHistoryModalBody">
-        <div class="text-center py-4"><div class="spinner-border text-success" role="status"></div></div>
+      <div class="modal-body text-center py-3">
+        <p class="mb-0 fw-medium">You want product add without photo?</p>
+      </div>
+      <div class="modal-footer justify-content-center gap-2">
+        <button type="button" class="btn btn-secondary px-4" id="withoutPhotoNoBtn" data-bs-dismiss="modal">No</button>
+        <button type="button" class="btn btn-primary px-4" id="withoutPhotoYesBtn">Yes</button>
       </div>
     </div>
   </div>
 </div>
 
+<?php include_once 'includes/footer.php'; ?>
+
 <script>
-function openProductHistoryModal(id, name) {
-  const modal = new bootstrap.Modal(document.getElementById('productHistoryModal'));
-  document.getElementById('productHistoryModalName').textContent = name;
-  document.getElementById('productHistoryModalBody').innerHTML = '<div class="text-center py-4"><div class="spinner-border text-success" role="status"></div></div>';
-  modal.show();
-  fetch('core/get_history.php?type=product&id=' + encodeURIComponent(id))
-    .then(r => r.json())
-    .then(data => {
-      if (data.error) { document.getElementById('productHistoryModalBody').innerHTML = '<div class="alert alert-danger">' + data.error + '</div>'; return; }
-      const rows = data.rows || [];
-      if (!rows.length) { document.getElementById('productHistoryModalBody').innerHTML = '<p class="text-muted text-center py-3">No history found for this product.</p>'; return; }
-      const colorMap = {success:'text-success',warning:'text-warning',danger:'text-danger',primary:'text-primary',info:'text-info',secondary:'text-secondary'};
-      let html = '<div class="timeline">';
-      rows.forEach(row => {
-        const c = colorMap[row.color] || 'text-secondary';
-        const t = row.time ? new Date(row.time).toLocaleString('en-BD', {dateStyle:'medium',timeStyle:'short'}) : '—';
-        html += `<div class="d-flex gap-3 mb-3 pb-3 border-bottom">
-          <div class="flex-shrink-0 mt-1"><i class="bi bi-${row.icon} fs-5 ${c}"></i></div>
-          <div class="flex-grow-1">
-            <div class="d-flex justify-content-between align-items-start">
-              <strong class="${c}">${row.action}</strong>
-              <small class="text-muted ms-2 text-nowrap">${t}</small>
-            </div>
-            <div class="small text-muted">${row.detail}</div>
-            ${row.by && row.by !== '—' ? `<div class="small text-body-secondary"><i class="bi bi-person me-1"></i>${row.by}</div>` : ''}
-          </div>
-        </div>`;
-      });
-      html += '</div>';
-      document.getElementById('productHistoryModalBody').innerHTML = html;
-    })
-    .catch(() => { document.getElementById('productHistoryModalBody').innerHTML = '<div class="alert alert-danger">Failed to load history.</div>'; });
+// 1. Live Table Search
+function searchProductTable() {
+  const input = document.getElementById('productSearchInput');
+  const productRows = document.querySelectorAll('tr[id^="product-row-"]');
+  const emptyState = document.getElementById('productSearchEmpty');
+  const query = (input?.value || '').trim().toLocaleLowerCase();
+  let visibleCount = 0;
+
+  productRows.forEach(row => {
+    const matches = (row.dataset.search || '').toLocaleLowerCase().includes(query);
+    row.style.display = matches ? '' : 'none';
+    if (matches) visibleCount++;
+  });
+
+  if (emptyState) {
+    emptyState.classList.toggle('d-none', visibleCount > 0 || productRows.length === 0);
+  }
 }
+
+// 2. Category Filter Redirect (All or Selected Category)
+function filterByCategory(categoryValue) {
+  const url = new URL(window.location.href);
+  if (!categoryValue || categoryValue.toLowerCase() === 'all') {
+    url.searchParams.set('category', 'all');
+  } else {
+    url.searchParams.set('category', categoryValue);
+  }
+  window.location.href = url.toString();
+}
+
+// 3. Price (% / tk) & Actual Price (sell - discount%) Auto-Calculation
+function formatNumberClean(num) {
+  if (!Number.isFinite(num)) return '';
+  const rounded = Math.round(num * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+}
+
+function updateActualPriceInContainer(container) {
+  if (!container) return;
+  const sellTkEl = container.querySelector('.price-tk-input[data-target="sell"]');
+  const discountEl = container.querySelector('.discount-pct-input');
+  const actualEl = container.querySelector('.actual-price-input');
+  if (!sellTkEl || !discountEl || !actualEl) return;
+
+  const sellPrice = parseFloat(sellTkEl.value);
+  const discountPct = parseFloat(discountEl.value);
+
+  if (Number.isNaN(sellPrice)) {
+    actualEl.value = '0';
+    return;
+  }
+
+  const validDiscount = Number.isNaN(discountPct) ? 0 : discountPct;
+  const actualPrice = Math.max(0, sellPrice - (sellPrice * validDiscount) / 100);
+  actualEl.value = formatNumberClean(actualPrice);
+}
+
+document.addEventListener('input', function (e) {
+  const target = e.target;
+  const container = target.closest('.modal-body') || document;
+  const purchaseEl = container.querySelector('.price-purchase-input');
+  const purchase = parseFloat(purchaseEl?.value || '0');
+
+  if (target.classList.contains('price-pct-input')) {
+    const group = target.dataset.target;
+    const tkEl = container.querySelector(`.price-tk-input[data-target="${group}"]`);
+    const pct = parseFloat(target.value);
+
+    if (tkEl && !Number.isNaN(pct)) {
+      const calcTk = Math.max(0, purchase + (purchase * pct) / 100);
+      tkEl.value = formatNumberClean(calcTk);
+      if (group === 'sell') {
+        updateActualPriceInContainer(container);
+      }
+    }
+  } else if (target.classList.contains('price-tk-input')) {
+    const group = target.dataset.target;
+    const pctEl = container.querySelector(`.price-pct-input[data-target="${group}"]`);
+    const tk = parseFloat(target.value);
+
+    if (pctEl && !Number.isNaN(tk) && purchase > 0) {
+      const calcPct = ((tk - purchase) / purchase) * 100;
+      pctEl.value = formatNumberClean(calcPct);
+    }
+    if (group === 'sell') {
+      updateActualPriceInContainer(container);
+    }
+  } else if (target.classList.contains('price-purchase-input')) {
+    const newPurchase = parseFloat(target.value) || 0;
+    ['reseller', 'sell'].forEach(group => {
+      const pctEl = container.querySelector(`.price-pct-input[data-target="${group}"]`);
+      const tkEl = container.querySelector(`.price-tk-input[data-target="${group}"]`);
+      if (pctEl && tkEl && pctEl.value !== '') {
+        const pct = parseFloat(pctEl.value);
+        if (!Number.isNaN(pct)) {
+          const calcTk = Math.max(0, newPurchase + (newPurchase * pct) / 100);
+          tkEl.value = formatNumberClean(calcTk);
+          if (group === 'sell') {
+            updateActualPriceInContainer(container);
+          }
+        }
+      }
+    });
+  } else if (target.classList.contains('discount-pct-input')) {
+    updateActualPriceInContainer(container);
+  }
+});
+
+// 4. Step-by-step Enter Navigation (Product Code -> Description) & Without Photo Confirmation
+let pendingPhotoSubmitContext = null;
+
+function formHasMainImage(form) {
+  const fileInput = form.querySelector('input[name="main_img"]');
+  const oldImgInput = form.querySelector('input[name="old_main_img"]');
+  const hasNewFile = !!(fileInput && fileInput.files && fileInput.files.length > 0);
+  const hasExistingFile = !!(oldImgInput && oldImgInput.value.trim() !== '');
+  return hasNewFile || hasExistingFile;
+}
+
+function submitProductFormWithPhotoCheck(event, url, modalSelector) {
+  event.preventDefault();
+  const form = event.target;
+
+  if (!form.checkValidity()) {
+    form.reportValidity();
+    return;
+  }
+
+  if (form.dataset.confirmedWithoutPhoto === '1') {
+    delete form.dataset.confirmedWithoutPhoto;
+    handleAjaxSubmit(event, url, modalSelector);
+    return;
+  }
+
+  if (!formHasMainImage(form)) {
+    pendingPhotoSubmitContext = { form, url, modalSelector };
+    const confirmModalEl = document.getElementById('withoutPhotoConfirmModal');
+    const confirmModal = bootstrap.Modal.getOrCreateInstance(confirmModalEl);
+    confirmModal.show();
+    return;
+  }
+
+  handleAjaxSubmit(event, url, modalSelector);
+}
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Enter') return;
+
+  const target = e.target;
+  const form = target.closest('form.product-entry-form');
+  if (!form) return;
+
+  if (target.tagName === 'TEXTAREA' && e.shiftKey) {
+    return;
+  }
+
+  if (target.classList.contains('step-entry')) {
+    e.preventDefault();
+
+    const steps = Array.from(form.querySelectorAll('.step-entry')).filter(el => !el.disabled && !el.readOnly);
+    const currentIndex = steps.indexOf(target);
+
+    // Reseller বা Sell-এর % ঘরে থাকলে: ভ্যালু দিলে tk ঘর স্কিপ করে পরের ফিল্ডে যাবে, খালি রাখলে tk ঘরে যাবে
+    if (target.classList.contains('price-pct-input')) {
+      const group = target.dataset.target;
+      const tkEl = form.querySelector(`.price-tk-input[data-target="${group}"]`);
+      const hasPercentValue = target.value.trim() !== '';
+
+      if (hasPercentValue && tkEl) {
+        const tkIndex = steps.indexOf(tkEl);
+        const afterTkEl = steps[tkIndex + 1];
+        if (afterTkEl) {
+          afterTkEl.focus();
+          if (typeof afterTkEl.select === 'function' && afterTkEl.tagName === 'INPUT') {
+            afterTkEl.select();
+          }
+          return;
+        }
+      } else if (tkEl) {
+        tkEl.focus();
+        if (typeof tkEl.select === 'function') {
+          tkEl.select();
+        }
+        return;
+      }
+    }
+
+    if (!target.classList.contains('step-last-entry') && currentIndex > -1 && currentIndex < steps.length - 1) {
+      const nextEl = steps[currentIndex + 1];
+      nextEl.focus();
+      if (typeof nextEl.select === 'function' && nextEl.tagName === 'INPUT') {
+        nextEl.select();
+      }
+      return;
+    }
+
+    if (target.classList.contains('step-last-entry')) {
+      form.requestSubmit();
+    }
+  }
+});
+
+document.getElementById('withoutPhotoYesBtn')?.addEventListener('click', function () {
+  const confirmModalEl = document.getElementById('withoutPhotoConfirmModal');
+  const confirmModal = bootstrap.Modal.getInstance(confirmModalEl);
+  if (confirmModal) {
+    confirmModal.hide();
+  }
+
+  if (pendingPhotoSubmitContext) {
+    const { form } = pendingPhotoSubmitContext;
+    pendingPhotoSubmitContext = null;
+    form.dataset.confirmedWithoutPhoto = '1';
+    form.requestSubmit();
+  }
+});
+
+document.getElementById('withoutPhotoNoBtn')?.addEventListener('click', function () {
+  pendingPhotoSubmitContext = null;
+});
 </script>
-<?php endif; ?>

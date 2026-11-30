@@ -752,6 +752,22 @@ CREATE TABLE `user_profile_pictures` (
   `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+
+
+CREATE TABLE `product_log` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `product_id` INT UNSIGNED NOT NULL,
+  `admin_id` INT UNSIGNED NULL DEFAULT NULL,
+  `action` ENUM('create', 'stock add', 'sells', 'update', 'delete') NOT NULL,
+  `old` TEXT NULL DEFAULT NULL,
+  `new` TEXT NULL DEFAULT NULL,
+  `action_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `idx_product_id` (`product_id`),
+  INDEX `idx_action` (`action`),
+  INDEX `idx_action_at` (`action_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 --
 -- Indexes for dumped tables
 --

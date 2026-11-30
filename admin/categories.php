@@ -5,7 +5,7 @@ require_admin();
 $page_title = "Manage Categories";
 $current_page = "category";
 
-$categories_stmt = $pdo->query("SELECT * FROM categories ORDER BY id ASC");
+$categories_stmt = $pdo->query("SELECT * FROM categories ORDER BY is_default DESC, id ASC");
 $categories = $categories_stmt->fetchAll(PDO::FETCH_ASSOC);
 
 include_once 'includes/header.php';
@@ -58,6 +58,7 @@ include_once 'includes/header.php';
           <?php if (!empty($categories)): ?>
           <?php foreach ($categories as $cat): ?>
             <?php
+              $isDefault = (int)($cat['is_default'] ?? 0) === 1;
               $search_text = implode(' ', [$cat['id'], $cat['name'] ?? '', $cat['sub_category'] ?? '']);
               $cat_url = 'category_details.php?category=' . urlencode(strtolower(trim($cat['name'])));
             ?>
@@ -72,9 +73,20 @@ include_once 'includes/header.php';
                 <a href="<?= $cat_url; ?>" class="text-decoration-none text-body">
                   <?= htmlspecialchars($cat['name']); ?>
                 </a>
+                <?php if ($isDefault): ?>
+                  <span class="badge bg-success ms-1">Default</span>
+                <?php endif; ?>
               </td>
               <td><?= htmlspecialchars($cat['sub_category'] ?? 'N/A'); ?></td>
               <td class="text-end text-nowrap">
+                <!-- Default Toggle Button -->
+                <button type="button"
+                  class="btn btn-sm <?= $isDefault ? 'btn-success' : 'btn-outline-success'; ?> me-1"
+                  onclick="setDefaultCategory(<?= (int)$cat['id']; ?>)"
+                  title="<?= $isDefault ? 'Unset default (back to All)' : 'Set as default in Products'; ?>">
+                  <i class="bi <?= $isDefault ? 'bi-check-circle-fill' : 'bi-pin-angle'; ?>"></i>
+                  <?= $isDefault ? 'Default' : 'Set Default'; ?>
+                </button>
                 <!-- Details Link Button -->
                 <a href="<?= $cat_url; ?>" class="btn btn-sm btn-outline-info me-1">
                   <i class="bi bi-eye"></i> Details
@@ -175,6 +187,26 @@ include_once 'includes/header.php';
 
 <!-- Scripts -->
 <script>
+function setDefaultCategory(id) {
+  fetch('core/category_set_default.php', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'id=' + encodeURIComponent(id)
+  })
+  .then(res => res.json())
+  .then(data => {
+    if (data.status === 'success') {
+      location.reload();
+    } else {
+      showAlert(data.message || 'Failed to update default category', 'danger');
+    }
+  })
+  .catch(err => {
+    console.error(err);
+    showAlert('Something went wrong!', 'danger');
+  });
+}
+
 function deleteCategory(id) {
   if (confirm('Are you sure you want to delete this category?')) {
     fetch(`core/category_delete.php?id=${id}`)
