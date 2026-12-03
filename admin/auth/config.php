@@ -50,37 +50,11 @@ if (!function_exists('csrf_token')) {
     }
 }
 
-function ensure_admin_account_tables(PDO $pdo): void
+function ensure_admin_account_data(PDO $pdo): void
 {
     $pdo->exec("
-        CREATE TABLE IF NOT EXISTS admin_users (
-            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-            customar_name VARCHAR(180) NOT NULL,
-            email VARCHAR(191) NOT NULL,
-            phone VARCHAR(40) NOT NULL DEFAULT '',
-            password VARCHAR(255) NOT NULL,
-            role VARCHAR(40) NOT NULL,
-            verify_status TINYINT(1) NOT NULL DEFAULT 1,
-            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (id),
-            UNIQUE KEY uq_admin_users_email (email)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    ");
-    $pdo->exec("
-        CREATE TABLE IF NOT EXISTS deliveryman (
-            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-            customar_name VARCHAR(180) NOT NULL,
-            phone VARCHAR(40) NOT NULL DEFAULT '',
-            email VARCHAR(191) NULL,
-            status VARCHAR(20) NOT NULL DEFAULT 'active',
-            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (id),
-            KEY idx_deliveryman_status (status)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    ");
-    $pdo->exec("
         INSERT IGNORE INTO admin_users
-            (id, customar_name, email, phone, password, role, verify_status, created_at)
+            (id, admin_name, email, phone, password, role, verify_status, created_at)
         SELECT id, customar_name, email, COALESCE(phone, ''), password,
             CASE LOWER(role)
                 WHEN 'admin' THEN 'CEO'
@@ -148,43 +122,6 @@ function admin_permission_tabs(): array
 
 function ensure_admin_permission_tables(PDO $pdo): void
 {
-    $pdo->exec("
-        CREATE TABLE IF NOT EXISTS admin_custom_roles (
-            role VARCHAR(40) NOT NULL,
-            created_by_admin_id BIGINT UNSIGNED NOT NULL,
-            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (role)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    ");
-    $pdo->exec("
-        CREATE TABLE IF NOT EXISTS admin_role_permission_settings (
-            role VARCHAR(40) NOT NULL,
-            configured_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (role)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    ");
-    $pdo->exec("
-        CREATE TABLE IF NOT EXISTS admin_role_tab_permissions (
-            role VARCHAR(40) NOT NULL,
-            tab_key VARCHAR(40) NOT NULL,
-            PRIMARY KEY (role, tab_key)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    ");
-    $pdo->exec("
-        CREATE TABLE IF NOT EXISTS admin_user_permission_settings (
-            admin_user_id BIGINT UNSIGNED NOT NULL,
-            custom_access TINYINT(1) NOT NULL DEFAULT 1,
-            PRIMARY KEY (admin_user_id)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    ");
-    $pdo->exec("
-        CREATE TABLE IF NOT EXISTS admin_user_tab_permissions (
-            admin_user_id BIGINT UNSIGNED NOT NULL,
-            tab_key VARCHAR(40) NOT NULL,
-            PRIMARY KEY (admin_user_id, tab_key)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    ");
-
     $owns_transaction = !$pdo->inTransaction();
     if ($owns_transaction) {
         $pdo->beginTransaction();
@@ -283,6 +220,7 @@ function admin_request_tab_key(): ?string
         'purchases.php' => 'purchases',
         'purchase_details.php' => 'purchases',
         'products.php' => 'products',
+        'stock_count.php' => 'products',
         'product_edit.php' => 'products',
         'product_add_core.php' => 'products',
         'product_edit_core.php' => 'products',
@@ -395,8 +333,8 @@ function require_admin(): void {
         exit;
     }
 
-    ensure_admin_account_tables($pdo);
-    $stmt = $pdo->prepare("SELECT id, customar_name, email, role FROM admin_users WHERE id = :id LIMIT 1");
+    ensure_admin_account_data($pdo);
+    $stmt = $pdo->prepare("SELECT id, admin_name, email, role FROM admin_users WHERE id = :id LIMIT 1");
     $stmt->execute([':id' => $_SESSION['user_id']]);
     $admin = $stmt->fetch(PDO::FETCH_ASSOC);
     $role = strtoupper(trim((string)($admin['role'] ?? '')));
@@ -410,7 +348,7 @@ function require_admin(): void {
 
     $_SESSION['admin_user_id'] = (int)$admin['id'];
     $_SESSION['user_role'] = $role;
-    $_SESSION['user_name'] = $admin['customar_name'];
+    $_SESSION['user_name'] = $admin['admin_name'];
     $_SESSION['email'] = $admin['email'];
 
     $_SESSION['admin_allowed_tabs'] = admin_effective_tab_keys($pdo, (int)$admin['id'], $role);

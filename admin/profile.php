@@ -14,7 +14,7 @@ $_SESSION['admin_profile_csrf'] = $csrf_token;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $submitted_token = $_POST['csrf_token'] ?? '';
-    $name_input = $_POST['customar_name'] ?? '';
+    $name_input = $_POST['admin_name'] ?? '';
     $current_password = $_POST['current_password'] ?? '';
     $new_password = $_POST['new_password'] ?? '';
     $confirm_password = $_POST['confirm_password'] ?? '';
@@ -77,7 +77,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             if ($message === '') {
-                $sql = 'UPDATE admin_users SET customar_name = :name';
+                $sql = 'UPDATE admin_users SET admin_name = :name';
                 $params = [':name' => $name, ':id' => $user_id];
 
                 if ($update_password) {
@@ -101,7 +101,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$profile_stmt = $pdo->prepare('SELECT customar_name, email, phone, role FROM admin_users WHERE id = :id LIMIT 1');
+$profile_stmt = $pdo->prepare('SELECT admin_name, email, phone, role FROM admin_users WHERE id = :id LIMIT 1');
 $profile_stmt->execute([':id' => $user_id]);
 $profile = $profile_stmt->fetch(PDO::FETCH_ASSOC);
 
@@ -138,7 +138,7 @@ include_once 'includes/header.php';
                 </div>
             <?php endif; ?>
             <div>
-                <h2 class="h5 mb-1"><?= htmlspecialchars($profile['customar_name'], ENT_QUOTES, 'UTF-8'); ?></h2>
+                <h2 class="h5 mb-1"><?= htmlspecialchars($profile['admin_name'], ENT_QUOTES, 'UTF-8'); ?></h2>
                 <span class="badge text-bg-primary"><?= htmlspecialchars(ucfirst($profile['role']), ENT_QUOTES, 'UTF-8'); ?></span>
             </div>
         </div>
@@ -164,8 +164,8 @@ include_once 'includes/header.php';
         <form method="post" action="profile.php" class="row g-3">
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
             <div class="col-md-6">
-                <label for="customar_name" class="form-label">Full name</label>
-                <input type="text" class="form-control" id="customar_name" name="customar_name" value="<?= htmlspecialchars($profile['customar_name'], ENT_QUOTES, 'UTF-8'); ?>" required>
+                <label for="admin_name" class="form-label">Full name</label>
+                <input type="text" class="form-control" id="admin_name" name="admin_name" value="<?= htmlspecialchars($profile['admin_name'], ENT_QUOTES, 'UTF-8'); ?>" required>
             </div>
             <div class="col-md-6">
                 <label for="email" class="form-label">Email address</label>

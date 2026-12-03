@@ -42,7 +42,18 @@ function parseOptionalFloat(string $key)
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $current_user_id = $_SESSION['user_id'] ?? 1;
+    $current_user_id = (int)($_SESSION['user_id'] ?? 0);
+
+    if ($current_user_id <= 0) {
+        http_response_code(401);
+
+        echo json_encode([
+            'status' => 'error',
+            'message' => 'Unauthorized access.'
+        ]);
+
+        exit;
+    }
 
     $product_code    = trim($_POST['product_code'] ?? '');
     $name            = trim($_POST['name'] ?? '');
@@ -150,10 +161,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $stmt = $pdo->prepare($sql);
         $stmt->execute([
-            $product_code, $name, $category_name, $purchase_price, $reseller_markup_percent,
-            $sell_markup_percent, $reseller_price, $sell_price, $discount_percent,
-            $description, $size, $color, $stock, $collection_name, $main_img, $side_img1, $side_img2, $side_img3,
-            $side_img4, $side_img5, $current_user_id
+            $product_code,
+            $name,
+            $category_name,
+            $purchase_price,
+            $reseller_markup_percent,
+            $sell_markup_percent,
+            $reseller_price,
+            $sell_price,
+            $discount_percent,
+            $description,
+            $size,
+            $color,
+            $stock,
+            $collection_name,
+            $main_img,
+            $side_img1,
+            $side_img2,
+            $side_img3,
+            $side_img4,
+            $side_img5,
+            $current_user_id
         ]);
 
         $new_product_id = (int)$pdo->lastInsertId();
@@ -165,7 +193,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'purchase_price'  => $purchase_price,
             'reseller_price'  => $reseller_price,
             'sell_price'      => $sell_price,
-            'discount_percent'=> $discount_percent,
+            'discount_percent' => $discount_percent,
             'stock'           => $stock,
             'size'            => $size,
             'color'           => $color,

@@ -45,7 +45,18 @@ function parseEditOptionalFloat(string $key)
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $current_user_id = $_SESSION['user_id'] ?? 1;
+    $current_user_id = (int)($_SESSION['user_id'] ?? 0);
+
+    if ($current_user_id <= 0) {
+        http_response_code(401);
+
+        echo json_encode([
+            'status' => 'error',
+            'message' => 'Unauthorized access.'
+        ]);
+
+        exit;
+    }
 
     $product_id    = (int)($_POST['product_id'] ?? 0);
     $product_code  = trim($_POST['product_code'] ?? '');
@@ -207,10 +218,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $stmt = $pdo->prepare($sql);
         $stmt->execute([
-            $product_code, $name, $category_name, $purchase_price,
-            $reseller['percent'], $sell['percent'], $reseller['amount'], $sell['amount'],
-            $discount_percent, $description, $size, $color, $stock, $collection_name,
-            $main_img, $side_img1, $side_img2, $side_img3, $side_img4, $side_img5, $product_id
+            $product_code,
+            $name,
+            $category_name,
+            $purchase_price,
+            $reseller['percent'],
+            $sell['percent'],
+            $reseller['amount'],
+            $sell['amount'],
+            $discount_percent,
+            $description,
+            $size,
+            $color,
+            $stock,
+            $collection_name,
+            $main_img,
+            $side_img1,
+            $side_img2,
+            $side_img3,
+            $side_img4,
+            $side_img5,
+            $product_id
         ]);
 
         if (!empty($diffNew)) {

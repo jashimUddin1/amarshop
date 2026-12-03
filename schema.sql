@@ -41,13 +41,69 @@ CREATE TABLE `admin_profile_pictures` (
 
 CREATE TABLE `admin_users` (
   `id` bigint(20) UNSIGNED NOT NULL,
-  `customar_name` varchar(180) NOT NULL,
+  `admin_name` varchar(180) NOT NULL,
   `email` varchar(191) NOT NULL,
   `phone` varchar(40) NOT NULL DEFAULT '',
   `password` varchar(255) NOT NULL,
   `role` varchar(40) NOT NULL,
   `verify_status` tinyint(1) NOT NULL DEFAULT 1,
   `created_at` datetime NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `admin_custom_roles`
+--
+
+CREATE TABLE `admin_custom_roles` (
+  `role` varchar(40) NOT NULL,
+  `created_by_admin_id` bigint(20) UNSIGNED NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `admin_role_permission_settings`
+--
+
+CREATE TABLE `admin_role_permission_settings` (
+  `role` varchar(40) NOT NULL,
+  `configured_at` datetime NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `admin_role_tab_permissions`
+--
+
+CREATE TABLE `admin_role_tab_permissions` (
+  `role` varchar(40) NOT NULL,
+  `tab_key` varchar(40) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `admin_user_permission_settings`
+--
+
+CREATE TABLE `admin_user_permission_settings` (
+  `admin_user_id` bigint(20) UNSIGNED NOT NULL,
+  `custom_access` tinyint(1) NOT NULL DEFAULT 1
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `admin_user_tab_permissions`
+--
+
+CREATE TABLE `admin_user_tab_permissions` (
+  `admin_user_id` bigint(20) UNSIGNED NOT NULL,
+  `tab_key` varchar(40) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
@@ -784,6 +840,36 @@ ALTER TABLE `admin_profile_pictures`
 ALTER TABLE `admin_users`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `uq_admin_users_email` (`email`);
+
+--
+-- Indexes for table `admin_custom_roles`
+--
+ALTER TABLE `admin_custom_roles`
+  ADD PRIMARY KEY (`role`);
+
+--
+-- Indexes for table `admin_role_permission_settings`
+--
+ALTER TABLE `admin_role_permission_settings`
+  ADD PRIMARY KEY (`role`);
+
+--
+-- Indexes for table `admin_role_tab_permissions`
+--
+ALTER TABLE `admin_role_tab_permissions`
+  ADD PRIMARY KEY (`role`,`tab_key`);
+
+--
+-- Indexes for table `admin_user_permission_settings`
+--
+ALTER TABLE `admin_user_permission_settings`
+  ADD PRIMARY KEY (`admin_user_id`);
+
+--
+-- Indexes for table `admin_user_tab_permissions`
+--
+ALTER TABLE `admin_user_tab_permissions`
+  ADD PRIMARY KEY (`admin_user_id`,`tab_key`);
 
 --
 -- Indexes for table `auth`

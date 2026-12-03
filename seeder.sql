@@ -13,7 +13,7 @@ SET time_zone = "+00:00";
 INSERT INTO `admin_profile_pictures` (`admin_user_id`, `image_path`, `updated_at`) VALUES
 (79, 'profiles/489a18de74702aee0c2533cbb226033f.jpg', '2026-11-01 16:25:25');
 
-INSERT INTO `admin_users` (`id`, `customar_name`, `email`, `phone`, `password`, `role`, `verify_status`, `created_at`) VALUES
+INSERT INTO `admin_users` (`id`, `admin_name`, `email`, `phone`, `password`, `role`, `verify_status`, `created_at`) VALUES
 (77, 'manager', 'manager@gmail.com', '01950047790', '$2y$10$mEIDRjom7lckASfjrftcmO3kAsNrmBcV0TDXXzjbl5VRx1.qeclBy', 'MANAGER', 1, '2026-10-20 00:30:16'),
 (79, 'CEO', 'ceo@gmail.com', '01601610105', '$2y$10$mEIDRjom7lckASfjrftcmO3kAsNrmBcV0TDXXzjbl5VRx1.qeclBy', 'CEO', 1, '2026-10-20 00:37:44');
 

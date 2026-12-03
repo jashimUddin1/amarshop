@@ -54,7 +54,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     try {
-        ensure_admin_account_tables($pdo);
+        ensure_admin_account_data($pdo);
         $checkStmt = $pdo->prepare("SELECT id FROM admin_users WHERE email = :email OR phone = :phone LIMIT 1");
         $checkStmt->execute([':email' => $email, ':phone' => $phone]);
         if ($checkStmt->fetch()) {
@@ -66,7 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $stmt = $pdo->prepare("
-            INSERT INTO admin_users (customar_name, email, phone, password, role)
+            INSERT INTO admin_users (admin_name, email, phone, password, role)
             VALUES (:name, :email, :phone, :password, :role)
         ");
         $stmt->execute([

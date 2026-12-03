@@ -72,21 +72,32 @@ include_once 'includes/header.php';
 
 <div class="p-3 flex-shrink-0">
   <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap">
-    <input type="search" id="productSearchInput" class="form-control" style="width: min(16rem, 100%);" placeholder="Search products..." aria-label="Search products" oninput="searchProductTable()">
+    <input type="search" id="productSearchInput" class="form-control flex-grow-1 flex-sm-grow-0" style="width: min(16rem, 100%);" placeholder="Search products..." aria-label="Search products" oninput="searchProductTable()">
 
-    <div class="d-flex align-items-center gap-2 flex-wrap">
-      <select id="productCategoryFilter" class="form-select" style="width: auto; min-width: 11rem;" aria-label="Filter by category" onchange="filterByCategory(this.value)">
-        <option value="all" <?= $selected_category === 'all' ? 'selected' : ''; ?>>All Categories</option>
-        <?php foreach ($categories as $cat): ?>
-          <?php $catName = (string)$cat['name']; ?>
-          <option value="<?= htmlspecialchars($catName, ENT_QUOTES); ?>" <?= (strcasecmp($selected_category, $catName) === 0) ? 'selected' : ''; ?>>
-            <?= htmlspecialchars($catName); ?><?= (int)($cat['is_default'] ?? 0) === 1 ? ' (Default)' : ''; ?>
-          </option>
-        <?php endforeach; ?>
-      </select>
+    <div class="d-flex align-items-center gap-2 flex-shrink-0">
+      <div class="dropdown">
+        <button class="btn btn-outline-secondary" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Filter by category: <?= htmlspecialchars($selected_category === 'all' ? 'All Categories' : $selected_category, ENT_QUOTES); ?>" title="Filter by category">
+          <i class="bi bi-tags" aria-hidden="true"></i>
+          <span class="d-none d-sm-inline ms-1">Category</span>
+        </button>
+        <ul class="dropdown-menu dropdown-menu-end">
+          <li>
+            <a class="dropdown-item <?= $selected_category === 'all' ? 'active' : ''; ?>" href="products.php?category=all">All Categories</a>
+          </li>
+          <?php foreach ($categories as $cat): ?>
+            <?php $catName = (string)$cat['name']; ?>
+            <li>
+              <a class="dropdown-item <?= strcasecmp($selected_category, $catName) === 0 ? 'active' : ''; ?>" href="products.php?category=<?= rawurlencode($catName); ?>">
+                <?= htmlspecialchars($catName); ?><?= (int)($cat['is_default'] ?? 0) === 1 ? ' (Default)' : ''; ?>
+              </a>
+            </li>
+          <?php endforeach; ?>
+        </ul>
+      </div>
 
-      <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addProductModal">
-        Add Product
+      <button class="btn btn-primary" type="button" data-bs-toggle="modal" data-bs-target="#addProductModal" aria-label="Add Product" title="Add Product">
+        <i class="bi bi-plus-lg" aria-hidden="true"></i>
+        <span class="d-none d-sm-inline ms-1">Add Product</span>
       </button>
     </div>
   </div>
@@ -215,20 +226,25 @@ include_once 'includes/header.php';
                     <i class="bi bi-trash"></i>
                   </button>
 
-                  <?php if ($can_view_product_history): ?>
                   <div class="dropdown d-inline-block ms-1">
                     <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="dropdown" aria-expanded="false" title="More options">
                       <i class="bi bi-three-dots-vertical"></i>
                     </button>
                     <ul class="dropdown-menu dropdown-menu-end">
+                      <?php if ($can_view_product_history): ?>
                       <li>
                         <a class="dropdown-item" href="product_log.php?id=<?= (int)$row['id']; ?>">
                           <i class="bi bi-clock-history me-2 text-secondary"></i>History
                         </a>
                       </li>
+                      <?php endif; ?>
+                      <li>
+                        <a class="dropdown-item" href="stock_count.php?product_id=<?= (int)$row['id']; ?>">
+                          <i class="bi bi-clipboard-data me-2 text-primary"></i>Stock Count
+                        </a>
+                      </li>
                     </ul>
                   </div>
-                  <?php endif; ?>
 
                   <!-- Edit Modal -->
                   <div class="modal fade text-start" id="editProductModal<?= $row['id']; ?>" tabindex="-1">

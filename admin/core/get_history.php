@@ -37,10 +37,10 @@ function resolve_admin_name(PDO $pdo, ?int $uid): string {
     if (!$uid) return '—';
     static $cache = [];
     if (!isset($cache[$uid])) {
-        $s = $pdo->prepare('SELECT customar_name FROM admin_users WHERE id = :id LIMIT 1');
+        $s = $pdo->prepare('SELECT admin_name FROM admin_users WHERE id = :id LIMIT 1');
         $s->execute([':id' => $uid]);
         $row = $s->fetch(PDO::FETCH_ASSOC);
-        $cache[$uid] = $row ? $row['customar_name'] : "User #$uid";
+        $cache[$uid] = $row ? $row['admin_name'] : "User #$uid";
     }
     return $cache[$uid];
 }
@@ -49,7 +49,7 @@ $rows = [];
 
 if ($type === 'staff') {
     // Get the target staff member's info
-    $stmt = $pdo->prepare('SELECT id, customar_name, email, phone, role, verify_status, created_at FROM admin_users WHERE id = :id LIMIT 1');
+    $stmt = $pdo->prepare('SELECT id, admin_name, email, phone, role, verify_status, created_at FROM admin_users WHERE id = :id LIMIT 1');
     $stmt->execute([':id' => $id]);
     $staff = $stmt->fetch(PDO::FETCH_ASSOC);
 
@@ -139,7 +139,7 @@ if ($type === 'staff') {
     usort($rows, fn($a, $b) => strcmp((string)($b['time'] ?? ''), (string)($a['time'] ?? '')));
 
     echo json_encode([
-        'name'  => htmlspecialchars($staff['customar_name'], ENT_QUOTES, 'UTF-8'),
+        'name'  => htmlspecialchars($staff['admin_name'], ENT_QUOTES, 'UTF-8'),
         'role'  => htmlspecialchars($staff['role'], ENT_QUOTES, 'UTF-8'),
         'email' => htmlspecialchars($staff['email'], ENT_QUOTES, 'UTF-8'),
         'rows'  => $rows,

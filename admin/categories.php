@@ -5,7 +5,7 @@ require_admin();
 $page_title = "Manage Categories";
 $current_page = "category";
 
-$categories_stmt = $pdo->query("SELECT * FROM categories ORDER BY is_default DESC, id ASC");
+$categories_stmt = $pdo->query("SELECT * FROM categories ORDER BY id ASC");
 $categories = $categories_stmt->fetchAll(PDO::FETCH_ASSOC);
 
 include_once 'includes/header.php';

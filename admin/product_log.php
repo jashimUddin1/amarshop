@@ -25,7 +25,7 @@ if ($product_id > 0) {
   $product_info = $prod_stmt->fetch(PDO::FETCH_ASSOC);
 }
 
-// Build query joining admin_users.customar_name
+// Build query joining admin_users.admin_name
 $where  = [];
 $params = [];
 
@@ -42,7 +42,7 @@ if ($action_filter !== '' && in_array($action_filter, $allowed_actions, true)) {
 
 $where_sql = !empty($where) ? ('WHERE ' . implode(' AND ', $where)) : '';
 
-$sql = "SELECT pl.*, p.name AS product_name, p.product_code, au.customar_name AS admin_name
+$sql = "SELECT pl.*, p.name AS product_name, p.product_code, au.admin_name
         FROM product_log pl
         LEFT JOIN products p ON p.id = pl.product_id
         LEFT JOIN admin_users au ON au.id = pl.admin_id

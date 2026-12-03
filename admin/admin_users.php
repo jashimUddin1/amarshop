@@ -38,7 +38,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if ($action === 'update_staff') {
-            $name = trim((string)($_POST['customar_name'] ?? ''));
+            $name = trim((string)($_POST['admin_name'] ?? ''));
             $email = trim((string)($_POST['email'] ?? ''));
             $phone = trim((string)($_POST['phone'] ?? ''));
             $role = strtoupper(trim((string)($_POST['role'] ?? '')));
@@ -61,7 +61,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } else {
                     $update_stmt = $pdo->prepare('
                         UPDATE admin_users
-                        SET customar_name = :name, email = :email, phone = :phone,
+                        SET admin_name = :name, email = :email, phone = :phone,
                             role = :role, verify_status = :verify_status
                         WHERE id = :id
                     ');
@@ -104,10 +104,10 @@ foreach ($visible_roles as $index => $role) {
     $params[$placeholder] = $role;
 }
 
-$query = 'SELECT id, customar_name, email, phone, role, verify_status, created_at
+$query = 'SELECT id, admin_name, email, phone, role, verify_status, created_at
           FROM admin_users WHERE UPPER(role) IN (' . implode(', ', $role_placeholders) . ')';
 if ($search !== '') {
-    $query .= ' AND (customar_name LIKE :search OR email LIKE :search OR phone LIKE :search OR role LIKE :search)';
+    $query .= ' AND (admin_name LIKE :search OR email LIKE :search OR phone LIKE :search OR role LIKE :search)';
     $params[':search'] = '%' . $search . '%';
 }
 $query .= ' ORDER BY id DESC';
@@ -177,9 +177,9 @@ include __DIR__ . '/includes/header.php';
                                 <td class="fw-semibold">#<?= $staff_id; ?></td>
                                 <td>
                                     <?php if ($can_edit && admin_can_manage_role_permissions($actor_role)): ?>
-                                        <a class="fw-semibold text-decoration-none" href="admin_staff_permissions.php?id=<?= $staff_id; ?>"><?= htmlspecialchars($staff['customar_name'], ENT_QUOTES, 'UTF-8'); ?></a>
+                                        <a class="fw-semibold text-decoration-none" href="admin_staff_permissions.php?id=<?= $staff_id; ?>"><?= htmlspecialchars($staff['admin_name'], ENT_QUOTES, 'UTF-8'); ?></a>
                                     <?php else: ?>
-                                        <?= htmlspecialchars($staff['customar_name'], ENT_QUOTES, 'UTF-8'); ?>
+                                        <?= htmlspecialchars($staff['admin_name'], ENT_QUOTES, 'UTF-8'); ?>
                                     <?php endif; ?>
                                 </td>
                                 <td><?= htmlspecialchars($staff['email'], ENT_QUOTES, 'UTF-8'); ?></td>
@@ -201,7 +201,7 @@ include __DIR__ . '/includes/header.php';
                                             data-bs-toggle="modal"
                                             data-bs-target="#editStaffModal"
                                             data-staff-id="<?= $staff_id; ?>"
-                                            data-name="<?= htmlspecialchars($staff['customar_name'], ENT_QUOTES, 'UTF-8'); ?>"
+                                            data-name="<?= htmlspecialchars($staff['admin_name'], ENT_QUOTES, 'UTF-8'); ?>"
                                             data-email="<?= htmlspecialchars($staff['email'], ENT_QUOTES, 'UTF-8'); ?>"
                                             data-phone="<?= htmlspecialchars($staff['phone'], ENT_QUOTES, 'UTF-8'); ?>"
                                             data-role="<?= htmlspecialchars($staff_role, ENT_QUOTES, 'UTF-8'); ?>"
@@ -223,7 +223,7 @@ include __DIR__ . '/includes/header.php';
                                         <ul class="dropdown-menu dropdown-menu-end">
                                             <li>
                                                 <button class="dropdown-item" type="button"
-                                                    onclick="openHistoryModal('staff', <?= $staff_id; ?>, <?= htmlspecialchars(json_encode($staff['customar_name']), ENT_QUOTES, 'UTF-8'); ?>)">
+                                                    onclick="openHistoryModal('staff', <?= $staff_id; ?>, <?= htmlspecialchars(json_encode($staff['admin_name']), ENT_QUOTES, 'UTF-8'); ?>)">
                                                     <i class="bi bi-clock-history me-2 text-secondary"></i>History
                                                 </button>
                                             </li>
@@ -254,7 +254,7 @@ include __DIR__ . '/includes/header.php';
                 </div>
                 <div class="modal-body">
                     <label class="form-label" for="edit-staff-name">Full name</label>
-                    <input class="form-control mb-3" id="edit-staff-name" name="customar_name" maxlength="180" required>
+                    <input class="form-control mb-3" id="edit-staff-name" name="admin_name" maxlength="180" required>
                     <label class="form-label" for="edit-staff-email">Email</label>
                     <input class="form-control mb-3" type="email" id="edit-staff-email" name="email" maxlength="191" required>
                     <label class="form-label" for="edit-staff-phone">Phone</label>

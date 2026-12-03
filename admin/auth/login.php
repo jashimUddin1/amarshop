@@ -1,7 +1,7 @@
 <?php
 // Include your PDO database & configuration setup
 require_once 'config.php';
-ensure_admin_account_tables($pdo);
+ensure_admin_account_data($pdo);
 
 $error = '';
 
@@ -14,7 +14,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!empty($email) && !empty($password)) {
         try {
             // Prepared statement using PDO
-            $stmt = $pdo->prepare("SELECT id, customar_name, email, password, role FROM admin_users WHERE email = :email LIMIT 1");
+            $stmt = $pdo->prepare("SELECT id, admin_name, email, password, role FROM admin_users WHERE email = :email LIMIT 1");
             $stmt->execute([':email' => $email]);
             $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
@@ -27,7 +27,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $_SESSION['user_id'] = $user['id'];
                     $_SESSION['admin_user_id'] = $user['id'];
                     $_SESSION['email']   = $user['email'];
-                    $_SESSION['user_name'] = $user['customar_name'] ?? $user['email'];
+                    $_SESSION['user_name'] = $user['admin_name'] ?? $user['email'];
                     $role = strtoupper(trim((string)$user['role']));
                     $_SESSION['user_role'] = $role;
                     $allowed_tabs = admin_effective_tab_keys($pdo, (int)$user['id'], $role);

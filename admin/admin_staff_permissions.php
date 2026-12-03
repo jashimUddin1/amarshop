@@ -15,7 +15,7 @@ if ($staff_id === false || $staff_id === null || $staff_id <= 0) {
     exit('Invalid staff account.');
 }
 
-$staff_stmt = $pdo->prepare('SELECT id, customar_name, email, phone, role FROM admin_users WHERE id = :id LIMIT 1');
+$staff_stmt = $pdo->prepare('SELECT id, admin_name, email, phone, role FROM admin_users WHERE id = :id LIMIT 1');
 $staff_stmt->execute([':id' => $staff_id]);
 $staff = $staff_stmt->fetch(PDO::FETCH_ASSOC);
 $staff_role = strtoupper(trim((string)($staff['role'] ?? '')));
@@ -117,7 +117,7 @@ include __DIR__ . '/includes/header.php';
 
 <div class="card border-0 shadow-sm mb-4">
     <div class="card-body">
-        <h2 class="h5 fw-bold mb-1"><?= htmlspecialchars((string)$staff['customar_name'], ENT_QUOTES, 'UTF-8'); ?></h2>
+        <h2 class="h5 fw-bold mb-1"><?= htmlspecialchars((string)$staff['admin_name'], ENT_QUOTES, 'UTF-8'); ?></h2>
         <div class="text-muted"><?= htmlspecialchars((string)$staff['email'], ENT_QUOTES, 'UTF-8'); ?> · <?= htmlspecialchars((string)$staff['phone'], ENT_QUOTES, 'UTF-8'); ?></div>
         <div class="mt-2">Role: <span class="badge text-bg-primary"><?= htmlspecialchars($staff_role, ENT_QUOTES, 'UTF-8'); ?></span></div>
         <div class="mt-2">Access source: <strong><?= $custom_access ? 'Custom user permissions' : 'Role permissions'; ?></strong></div>

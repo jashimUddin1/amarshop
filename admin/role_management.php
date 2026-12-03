@@ -133,12 +133,12 @@ foreach ($manageable_roles as $index => $role) {
 }
 $staff_members = [];
 if ($role_placeholders) {
-    $staff_query = 'SELECT id, customar_name, email, role FROM admin_users WHERE UPPER(role) IN (' . implode(', ', $role_placeholders) . ')';
+    $staff_query = 'SELECT id, admin_name, email, role FROM admin_users WHERE UPPER(role) IN (' . implode(', ', $role_placeholders) . ')';
     if ($search !== '') {
-        $staff_query .= ' AND (customar_name LIKE :search OR email LIKE :search OR phone LIKE :search)';
+        $staff_query .= ' AND (admin_name LIKE :search OR email LIKE :search OR phone LIKE :search)';
         $params[':search'] = '%' . $search . '%';
     }
-    $staff_query .= ' ORDER BY customar_name, id';
+    $staff_query .= ' ORDER BY admin_name, id';
     $staff_stmt = $pdo->prepare($staff_query);
     $staff_stmt->execute($params);
     $staff_members = $staff_stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -263,7 +263,7 @@ include __DIR__ . '/includes/header.php';
                         <?php foreach ($staff_members as $staff): ?>
                             <?php $staff_id = (int)$staff['id']; ?>
                             <tr>
-                                <td><a class="fw-semibold text-decoration-none" href="admin_staff_permissions.php?id=<?= $staff_id; ?>"><?= htmlspecialchars((string)$staff['customar_name'], ENT_QUOTES, 'UTF-8'); ?></a></td>
+                                <td><a class="fw-semibold text-decoration-none" href="admin_staff_permissions.php?id=<?= $staff_id; ?>"><?= htmlspecialchars((string)$staff['admin_name'], ENT_QUOTES, 'UTF-8'); ?></a></td>
                                 <td><?= htmlspecialchars((string)$staff['email'], ENT_QUOTES, 'UTF-8'); ?></td>
                                 <td><span class="badge text-bg-primary"><?= htmlspecialchars(strtoupper((string)$staff['role']), ENT_QUOTES, 'UTF-8'); ?></span></td>
                                 <td><?= isset($user_custom_access[$staff_id]) ? 'Custom user access' : 'Inherits role'; ?></td>

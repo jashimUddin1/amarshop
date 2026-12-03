@@ -41,7 +41,7 @@ function pos_admin_account(): ?array
 {
     if (empty($_SESSION['user_id'])) return null;
     $admin_database = pos_admin_database();
-    $stmt = $admin_database->prepare('SELECT id, customar_name, email, role FROM admin_users WHERE id = :id LIMIT 1');
+    $stmt = $admin_database->prepare('SELECT id, admin_name, email, role FROM admin_users WHERE id = :id LIMIT 1');
     $stmt->execute([':id' => (int)$_SESSION['user_id']]);
     $admin = $stmt->fetch();
     if (!$admin) {
@@ -56,7 +56,7 @@ function pos_admin_account(): ?array
     }
     $_SESSION['admin_user_id'] = (int)$admin['id'];
     $_SESSION['user_role'] = $role;
-    $_SESSION['user_name'] = (string)$admin['customar_name'];
+    $_SESSION['user_name'] = (string)$admin['admin_name'];
     $_SESSION['email'] = (string)$admin['email'];
     return $admin;
 }
@@ -71,7 +71,7 @@ function pos_admin_cashier(array $admin): array
         $username = 'admin-' . (int)$admin['id'] . '-' . bin2hex(random_bytes(6));
         $insert_stmt = $pdo->prepare("INSERT INTO offline_pos_users (full_name, username, password_hash, role, is_active, admin_user_id) VALUES (:name, :username, :password, 'cashier', 1, :admin_user_id)");
         try {
-            $insert_stmt->execute([':name' => (string)$admin['customar_name'], ':username' => $username, ':password' => password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT), ':admin_user_id' => (int)$admin['id']]);
+            $insert_stmt->execute([':name' => (string)$admin['admin_name'], ':username' => $username, ':password' => password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT), ':admin_user_id' => (int)$admin['id']]);
         } catch (PDOException $e) {
             $stmt->execute([':admin_user_id' => (int)$admin['id']]);
             $pos_user = $stmt->fetch();
@@ -115,7 +115,7 @@ function pos_login_with_admin(string $email, string $password): bool
 {
     if (!filter_var($email, FILTER_VALIDATE_EMAIL) || $password === '') return false;
     $admin_database = pos_admin_database();
-    $stmt = $admin_database->prepare('SELECT id, customar_name, email, password, role FROM admin_users WHERE email = :email LIMIT 1');
+    $stmt = $admin_database->prepare('SELECT id, admin_name, email, password, role FROM admin_users WHERE email = :email LIMIT 1');
     $stmt->execute([':email' => $email]);
     $admin = $stmt->fetch();
     if (!$admin || !password_verify($password, (string)$admin['password'])) return false;
@@ -126,7 +126,7 @@ function pos_login_with_admin(string $email, string $password): bool
     $_SESSION['user_id'] = (int)$admin['id'];
     $_SESSION['admin_user_id'] = (int)$admin['id'];
     $_SESSION['email'] = (string)$admin['email'];
-    $_SESSION['user_name'] = (string)$admin['customar_name'];
+    $_SESSION['user_name'] = (string)$admin['admin_name'];
     $_SESSION['user_role'] = $role;
     $_SESSION['admin_allowed_tabs'] = admin_effective_tab_keys($admin_database, (int)$admin['id'], $role);
     $pos_user = pos_admin_cashier($admin);
