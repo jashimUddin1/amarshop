@@ -59,11 +59,6 @@ for the returned items' proportional share of the purchase discount. Inventory
 movements are retained for purchase and return history. Customer orders store
 the selected delivery area separately from its shipping charge.
 
-The standalone `offline/` folder contains a browser-based walk-in counter POS.
-It uses its own database configuration and billing tables while decrementing
-the shared product stock. See [offline/README.md](./offline/README.md) for setup
-and deployment details.
-
 Order-request conversation and delivered-order issue tables are initialized
 when their customer/admin pages are used. Only admins can create return, missing
 item, and replacement issue shipments for delivered orders; each shipment has

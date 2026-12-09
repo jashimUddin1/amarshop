@@ -3,8 +3,6 @@ require_once('../auth/config.php');
 require_once __DIR__ . '/reseller.php';
 require_once __DIR__ . '/order_status.php';
 require_once __DIR__ . '/order_admin.php';
-ensure_reseller_tables($pdo);
-capture_reseller_referral($pdo);
 
 function redirect_to_checkout_with_error(string $message): void
 {
@@ -20,8 +18,6 @@ if (!isset($_SESSION['user_id'])) {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
-    ensure_order_status_history_table($pdo);
-    ensure_order_number_sequence_table($pdo);
 
     $user_id         = $_SESSION['user_id'];
     $fullname        = trim($_POST['fullname'] ?? '');
@@ -47,6 +43,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $shipping_charge = $shipping_rates[$shipping_area];
 
     try {
+        ensure_reseller_tables($pdo);
+        capture_reseller_referral($pdo);
+        ensure_order_status_history_table($pdo);
+        ensure_order_number_sequence_table($pdo);
+
         $pdo->beginTransaction();
         $number_stmt = $pdo->query('SELECT next_number FROM order_number_sequences WHERE id = 1 FOR UPDATE');
         $order_sequence = (int)$number_stmt->fetchColumn();
