@@ -10,9 +10,9 @@ if (!admin_can_manage_role_permissions($actor_role)) {
 
 $manageable_roles = array_values(array_diff(admin_assignable_roles($actor_role), ['CEO', 'MD']));
 
-// Ensure Sales, Baki List, and Invoices tabs are always available in Role Management
+// Ensure Cash Memo, Baki List, and Invoices tabs are always available in Role Management
 $tab_options = array_merge(admin_permission_tabs(), [
-    'sales'          => 'Sales',
+    'sales'          => 'Cash Memo',
     'baki_list'      => 'Baki List',
     'sales-invoices' => 'Invoices',
 ]);

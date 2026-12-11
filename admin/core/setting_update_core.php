@@ -18,30 +18,58 @@ if ($expected_csrf === '' || !hash_equals($expected_csrf, $csrf)) {
     exit;
 }
 
-$settings = [
-    'site_title' => trim((string)($_POST['site_title'] ?? '')),
-    'site_tagline' => trim((string)($_POST['site_tagline'] ?? '')),
-    'contact_phone' => trim((string)($_POST['contact_phone'] ?? '')),
-    'contact_email' => trim((string)($_POST['contact_email'] ?? '')),
-    'contact_address' => trim((string)($_POST['contact_address'] ?? '')),
-    'facebook_url' => trim((string)($_POST['facebook_url'] ?? '')),
-    'instagram_url' => trim((string)($_POST['instagram_url'] ?? '')),
-    'whatsapp_number' => trim((string)($_POST['whatsapp_number'] ?? '')),
-];
+$badge_tab_keys = ['process', 'assign', 'order-requests', 'order-issues', 'baki_list'];
+$action = is_string($_POST['action'] ?? null) ? $_POST['action'] : '';
+if ($action === 'save_admin_badge_colors') {
+    $settings = [];
+    foreach ($badge_tab_keys as $tab_key) {
+        foreach (['text', 'background'] as $color_type) {
+            $setting_key = 'admin_count_badge_' . $tab_key . '_' . $color_type . '_color';
+            $settings[$setting_key] = trim((string)($_POST[$setting_key] ?? ''));
+            if (!preg_match('/^#[0-9A-Fa-f]{6}$/D', $settings[$setting_key])) {
+                http_response_code(400);
+                echo json_encode(['status' => 'error', 'message' => 'Choose a valid 6-digit hex text and background color for each admin tab badge.']);
+                exit;
+            }
+        }
+    }
+} else {
+    $settings = [
+        'site_title' => trim((string)($_POST['site_title'] ?? '')),
+        'site_tagline' => trim((string)($_POST['site_tagline'] ?? '')),
+        'contact_phone' => trim((string)($_POST['contact_phone'] ?? '')),
+        'contact_email' => trim((string)($_POST['contact_email'] ?? '')),
+        'contact_address' => trim((string)($_POST['contact_address'] ?? '')),
+        'facebook_url' => trim((string)($_POST['facebook_url'] ?? '')),
+        'instagram_url' => trim((string)($_POST['instagram_url'] ?? '')),
+        'whatsapp_number' => trim((string)($_POST['whatsapp_number'] ?? '')),
+    ];
+    foreach ($badge_tab_keys as $tab_key) {
+        foreach (['text', 'background'] as $color_type) {
+            $setting_key = 'admin_count_badge_' . $tab_key . '_' . $color_type . '_color';
+            $settings[$setting_key] = trim((string)($_POST[$setting_key] ?? ''));
+            if (!preg_match('/^#[0-9A-Fa-f]{6}$/D', $settings[$setting_key])) {
+                http_response_code(400);
+                echo json_encode(['status' => 'error', 'message' => 'Choose a valid 6-digit hex text and background color for each admin tab badge.']);
+                exit;
+            }
+        }
+    }
 
-if ($settings['site_title'] === '' || strlen($settings['site_title']) > 180 ||
-    strlen($settings['site_tagline']) > 500 || strlen($settings['contact_phone']) > 60 ||
-    strlen($settings['contact_address']) > 500 || strlen($settings['whatsapp_number']) > 40 ||
-    ($settings['contact_email'] !== '' && !filter_var($settings['contact_email'], FILTER_VALIDATE_EMAIL))) {
-    http_response_code(400);
-    echo json_encode(['status' => 'error', 'message' => 'Check the website name and contact details. Email must be valid.']);
-    exit;
-}
-foreach (['facebook_url', 'instagram_url'] as $url_key) {
-    if ($settings[$url_key] !== '' && !filter_var($settings[$url_key], FILTER_VALIDATE_URL)) {
+    if ($settings['site_title'] === '' || strlen($settings['site_title']) > 180 ||
+        strlen($settings['site_tagline']) > 500 || strlen($settings['contact_phone']) > 60 ||
+        strlen($settings['contact_address']) > 500 || strlen($settings['whatsapp_number']) > 40 ||
+        ($settings['contact_email'] !== '' && !filter_var($settings['contact_email'], FILTER_VALIDATE_EMAIL))) {
         http_response_code(400);
-        echo json_encode(['status' => 'error', 'message' => 'Enter valid full URLs for social media links.']);
+        echo json_encode(['status' => 'error', 'message' => 'Check the website name, contact details, and admin badge colors.']);
         exit;
+    }
+    foreach (['facebook_url', 'instagram_url'] as $url_key) {
+        if ($settings[$url_key] !== '' && !filter_var($settings[$url_key], FILTER_VALIDATE_URL)) {
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'Enter valid full URLs for social media links.']);
+            exit;
+        }
     }
 }
 
@@ -102,7 +130,10 @@ try {
         }
     }
     $pdo->commit();
-    echo json_encode(['status' => 'success', 'message' => 'Website and contact settings saved successfully.']);
+    $message = $action === 'save_admin_badge_colors'
+        ? 'Admin tab badge colors saved successfully.'
+        : 'Website and contact settings saved successfully.';
+    echo json_encode(['status' => 'success', 'message' => $message]);
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) {
         $pdo->rollBack();

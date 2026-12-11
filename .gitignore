@@ -1,4 +1,4 @@
 vendor/
-uploads/profiles/
+uploads/
 .env
 *.log

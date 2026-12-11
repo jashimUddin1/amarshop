@@ -61,7 +61,7 @@ if (isset($_GET['ajax_search_product'])) {
     exit;
 }
 
-$page_title = "Sales Management";
+$page_title = "Cash Memo";
 $current_page = "sales";
 
 // Handle New Sale Submission
@@ -75,18 +75,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $product_ids = $_POST['product_id'] ?? [];
         $quantities  = $_POST['quantity'] ?? [];
         $sell_prices = $_POST['sell_price'] ?? [];
+        $product_names = $_POST['product_name'] ?? [];
+        $allow_custom_items = ($_POST['allow_custom_items'] ?? '') === '1';
 
-        if (empty($product_ids) || !is_array($product_ids)) {
+        if (empty($product_ids) || !is_array($product_ids) || !is_array($quantities) ||
+            !is_array($sell_prices) || !is_array($product_names)) {
             throw new RuntimeException("Please add at least one product to sell.");
         }
 
         $items_to_sell = [];
+        $custom_items = [];
+        $in_stock_custom_match_stmt = $pdo->prepare("
+            SELECT product_code, name
+            FROM products
+            WHERE deleted_at IS NULL AND stock > 0
+              AND (product_code = :product_code OR name = :product_name)
+            LIMIT 1
+        ");
         foreach ($product_ids as $idx => $pid_raw) {
             $pid   = (int)$pid_raw;
             $qty   = (int)($quantities[$idx] ?? 0);
             $price = (int)round((float)($sell_prices[$idx] ?? 0));
+            $item_name = trim((string)($product_names[$idx] ?? ''));
 
-            if ($pid <= 0 || $qty <= 0) {
+            if ($pid <= 0) {
+                if ($item_name === '') {
+                    continue;
+                }
+                if (!$allow_custom_items) {
+                    throw new RuntimeException("Select a product from the suggestions or enable custom item sales.");
+                }
+                if ($qty <= 0 || $price < 0) {
+                    throw new RuntimeException("Custom item quantity must be positive and price cannot be negative.");
+                }
+                $in_stock_custom_match_stmt->execute([
+                    'product_code' => $item_name,
+                    'product_name' => $item_name,
+                ]);
+                $in_stock_match = $in_stock_custom_match_stmt->fetch(PDO::FETCH_ASSOC);
+                if ($in_stock_match) {
+                    throw new RuntimeException("'{$in_stock_match['name']}' has stock. Select it from the suggestions so inventory is deducted.");
+                }
+                $custom_items[] = [
+                    'product_name' => $item_name,
+                    'quantity' => $qty,
+                    'sell_price' => $price,
+                ];
+                continue;
+            }
+            if ($qty <= 0) {
                 continue;
             }
             if ($price < 0) {
@@ -104,7 +141,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $items_to_sell[$pid]['sell_price'] = $price;
         }
 
-        if (empty($items_to_sell)) {
+        if (empty($items_to_sell) && empty($custom_items)) {
             throw new RuntimeException("Please search and select at least one valid product.");
         }
 
@@ -141,6 +178,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                 'product_code'   => $prod['product_code'],
                 'product_name'   => $prod['name'],
                 'purchase_price' => (int)round((float)$prod['purchase_price']),
+                'sell_price'     => $item['sell_price'],
+                'quantity'       => $item['quantity'],
+                'total_price'    => $line_total,
+            ];
+        }
+
+        foreach ($custom_items as $item) {
+            $line_total = (int)round($item['sell_price'] * $item['quantity']);
+            $sub_total += $line_total;
+            $prepared_items[] = [
+                'product_id'     => 0,
+                'product_code'   => 'CUSTOM',
+                'product_name'   => $item['product_name'],
+                'purchase_price' => 0,
                 'sell_price'     => $item['sell_price'],
                 'quantity'       => $item['quantity'],
                 'total_price'    => $line_total,
@@ -215,11 +266,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                 'total_price'    => $p_item['total_price'],
             ]);
 
-            $stock_deduct_stmt->execute([
-                'qty'        => $p_item['quantity'],
-                'updated_at' => $now,
-                'id'         => $p_item['product_id'],
-            ]);
+            if ((int)$p_item['product_id'] > 0) {
+                $stock_deduct_stmt->execute([
+                    'qty'        => $p_item['quantity'],
+                    'updated_at' => $now,
+                    'id'         => $p_item['product_id'],
+                ]);
+            }
         }
 
         $pdo->commit();
@@ -251,7 +304,7 @@ $sales_stats = $stats_stmt->fetch(PDO::FETCH_ASSOC);
 
 $profit_stmt = $pdo->query("
     SELECT 
-        COALESCE(SUM((si.sell_price - si.purchase_price) * si.quantity), 0) - 
+        COALESCE(SUM(CASE WHEN si.product_id > 0 THEN (si.sell_price - si.purchase_price) * si.quantity ELSE 0 END), 0) -
         COALESCE((SELECT SUM(discount_amount) FROM sales), 0) AS net_profit
     FROM sale_items si
 ");
@@ -343,6 +396,7 @@ include_once 'includes/header.php';
               </a>
               <a href="due_management.php" class="btn btn-sm btn-danger">
                 <i class="bi bi-journal-text"></i> Baki List
+                <?php if ($pending_due_customer_count > 0): ?><span class="badge admin-count-badge ms-1" data-count-tab="baki_list"><?= $pending_due_customer_count; ?></span><?php endif; ?>
               </a>
             </div>
           </div>
@@ -368,11 +422,17 @@ include_once 'includes/header.php';
 
   <!-- New Sale Form -->
   <div class="card border-0 shadow-sm mb-4">
-    <div class="card-header bg-success text-white fw-semibold d-flex justify-content-between align-items-center">
+    <div class="card-header bg-success text-white fw-semibold d-flex justify-content-between align-items-center gap-2 flex-wrap">
       <span><i class="bi bi-cart-plus"></i> New Sale Entry</span>
-      <button type="button" class="btn btn-sm btn-light" onclick="addSaleRow(true)">
-        <i class="bi bi-plus-circle"></i> Add Item
-      </button>
+      <div class="d-flex align-items-center justify-content-end gap-3 flex-wrap ms-auto">
+        <div class="form-check form-switch mb-0 d-flex align-items-center gap-2" title="Allows items missing from the catalog or currently out of stock">
+          <label class="form-check-label fw-semibold small" for="allowCustomItems">Allow custom items</label>
+          <input class="form-check-input m-0 border-light" type="checkbox" role="switch" id="allowCustomItems" name="allow_custom_items" value="1" form="saleForm">
+        </div>
+        <button type="button" class="btn btn-sm btn-light" onclick="addSaleRow(true)">
+          <i class="bi bi-plus-circle"></i> Add Item
+        </button>
+      </div>
     </div>
     <div class="card-body">
       <form method="POST" action="sales_manage.php" id="saleForm" onsubmit="return validateSaleForm()">
@@ -417,6 +477,7 @@ include_once 'includes/header.php';
                       <input
                         type="text"
                         class="form-control product-search-input"
+                        name="product_name[]"
                         placeholder="Type code or name (e.g. lungi-005 or Upohar)..."
                         autocomplete="off"
                         oninput="handleProductSearch(this)"
@@ -509,6 +570,7 @@ function addSaleRow(focusInput = false) {
           <input
             type="text"
             class="form-control product-search-input"
+            name="product_name[]"
             placeholder="Type code or name (e.g. lungi-005 or Upohar)..."
             autocomplete="off"
             oninput="handleProductSearch(this)"
@@ -590,7 +652,8 @@ function renderSuggestions(row, products) {
   suggestionBox.innerHTML = '';
 
   if (!products || products.length === 0) {
-    suggestionBox.innerHTML = `<div class="p-2 text-muted small text-center">No in-stock product found</div>`;
+    const customEnabled = document.getElementById('allowCustomItems').checked;
+    suggestionBox.innerHTML = `<div class="p-2 text-muted small text-center">${customEnabled ? 'No in-stock match. This text can be sold as a custom item.' : 'No in-stock product found. Enable custom items to sell this entry.'}</div>`;
     suggestionBox.classList.remove('d-none');
     return;
   }
@@ -736,22 +799,23 @@ function updateDueState() {
 function validateSaleForm() {
   const rows = document.querySelectorAll('.sale-item-row');
   let validCount = 0;
+  const customEnabled = document.getElementById('allowCustomItems').checked;
 
   for (const row of rows) {
     const pid = row.querySelector('.product-id-input').value.trim();
     const text = row.querySelector('.product-search-input').value.trim();
-    if (text !== '' && pid === '') {
+    if (text !== '' && pid === '' && !customEnabled) {
       alert('Please select a product from the suggestion list for: "' + text + '"');
       row.querySelector('.product-search-input').focus();
       return false;
     }
-    if (pid !== '') {
+    if (pid !== '' || (customEnabled && text !== '')) {
       validCount++;
     }
   }
 
   if (validCount === 0) {
-    alert('Please search and select at least one product.');
+    alert(customEnabled ? 'Please enter at least one item.' : 'Please search and select at least one product.');
     document.querySelector('.product-search-input')?.focus();
     return false;
   }
@@ -781,6 +845,14 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('.product-autocomplete-wrapper')) {
     document.querySelectorAll('.product-suggestions-list').forEach(box => {
       box.classList.add('d-none');
+    });
+
+    document.getElementById('allowCustomItems').addEventListener('change', function () {
+      document.querySelectorAll('.product-search-input').forEach(input => {
+        input.placeholder = this.checked
+          ? 'Select a suggestion or enter a custom item name...'
+          : 'Type code or name (e.g. lungi-005 or Upohar)...';
+      });
     });
   }
 });

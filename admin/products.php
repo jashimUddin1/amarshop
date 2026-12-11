@@ -248,7 +248,7 @@ include_once 'includes/header.php';
 
                   <!-- Edit Modal -->
                   <div class="modal fade text-start" id="editProductModal<?= $row['id']; ?>" tabindex="-1">
-                    <div class="modal-dialog modal-lg">
+                    <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
                       <div class="modal-content">
                         <form id="editProductForm<?= $row['id']; ?>" class="product-entry-form" enctype="multipart/form-data" onsubmit="submitProductFormWithPhotoCheck(event, 'core/product_edit_core.php', '#editProductModal<?= $row['id']; ?>')">
                           <div class="modal-header">
@@ -265,16 +265,16 @@ include_once 'includes/header.php';
                             <input type="hidden" name="old_side_img5" value="<?= htmlspecialchars($row['side_img5'] ?? ''); ?>">
 
                             <div class="row g-3">
-                              <div class="col-md-4">
+                              <div class="col-md-3">
                                 <label class="form-label">Product Code <span class="text-danger">*</span></label>
                                 <input type="text" name="product_code" class="form-control step-entry" value="<?= htmlspecialchars($row['product_code']); ?>" required>
                               </div>
-                              <div class="col-md-4">
+                              <div class="col-md-3">
                                 <label class="form-label">Product Name <span class="text-danger">*</span></label>
                                 <input type="text" name="name" class="form-control step-entry" value="<?= htmlspecialchars($row['name']); ?>" required>
                               </div>
-                              <div class="col-md-4">
-                                <label class="form-label">Category <span class="text-danger">*</span></label>
+                              <div class="col-md-3">
+                                <label class="form-label">Category Name<span class="text-danger">*</span></label>
                                 <select name="category_name" class="form-select step-entry" required>
                                   <?php foreach ($categories as $cat): ?>
                                     <option value="<?= htmlspecialchars($cat['name']); ?>" <?= ($cat['name'] === $row['category_name']) ? 'selected' : ''; ?>>
@@ -282,6 +282,10 @@ include_once 'includes/header.php';
                                     </option>
                                   <?php endforeach; ?>
                                 </select>
+                              </div>
+                              <div class="col-md-3">
+                                <label class="form-label">Stock Quantity <span class="text-danger">*</span></label>
+                                <input type="number" name="stock" class="form-control step-entry" value="<?= $row['stock']; ?>" min="0" required>
                               </div>
 
                               <div class="col-md-2">
@@ -312,10 +316,6 @@ include_once 'includes/header.php';
                               </div>
 
                               <div class="col-md-4">
-                                <label class="form-label">Stock Quantity <span class="text-danger">*</span></label>
-                                <input type="number" name="stock" class="form-control step-entry" value="<?= $row['stock']; ?>" min="0" required>
-                              </div>
-                              <div class="col-md-4">
                                 <label class="form-label">Size Options</label>
                                 <input type="text" name="size" class="form-control step-entry" value="<?= htmlspecialchars($row['size']); ?>">
                               </div>
@@ -333,7 +333,7 @@ include_once 'includes/header.php';
                                   <?php endforeach; ?>
                                 </select>
                               </div>
-                              <div class="col-md-8">
+                              <div class="col-md-12">
                                 <label class="form-label">Description</label>
                                 <textarea name="description" class="form-control step-entry step-last-entry" rows="2"><?= htmlspecialchars($row['description']); ?></textarea>
                               </div>
@@ -449,7 +449,7 @@ include_once 'includes/header.php';
 
 <!-- Add Product Modal -->
 <div class="modal fade" id="addProductModal" tabindex="-1">
-  <div class="modal-dialog modal-lg">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
     <div class="modal-content">
       <form id="addProductForm" class="product-entry-form" enctype="multipart/form-data" onsubmit="submitProductFormWithPhotoCheck(event, 'core/product_add_core.php', '#addProductModal')">
         <div class="modal-header">
@@ -467,7 +467,7 @@ include_once 'includes/header.php';
               <input type="text" name="name" class="form-control step-entry" required>
             </div>
             <div class="col-md-3">
-              <label class="form-label">Category <span class="text-danger">*</span></label>
+              <label class="form-label">Category Name<span class="text-danger">*</span></label>
               <select name="category_name" class="form-select step-entry" required>
                 <option value="" selected disabled>Select Category</option>
                 <?php foreach ($categories as $cat): ?>

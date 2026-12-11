@@ -2,6 +2,15 @@
     </div>
   </div>
 
+  <div class="toast-container position-fixed top-0 end-0 p-3" style="z-index: 1090;">
+    <div id="adminActionToast" class="toast align-items-center text-bg-success border-0" role="status" aria-live="polite" aria-atomic="true">
+      <div class="d-flex">
+        <div class="toast-body"></div>
+        <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal fade" id="productImagePreview" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-lg">
       <div class="modal-content bg-dark border-0">
@@ -100,11 +109,54 @@
     }
     initAutoBanish();
 
+    const adminActionToastStorageKey = 'amarshop_admin_action_toast';
+
+    function showAdminActionToast(message) {
+      const toastElement = document.getElementById('adminActionToast');
+      const toastBody = toastElement?.querySelector('.toast-body');
+      if (!toastElement || !toastBody) {
+        console.error('Admin action notification could not be displayed.');
+        return;
+      }
+
+      toastBody.textContent = message;
+      bootstrap.Toast.getOrCreateInstance(toastElement, { delay: 5000 }).show();
+    }
+
+    function reloadWithAdminActionToast(message) {
+      try {
+        sessionStorage.setItem(adminActionToastStorageKey, message);
+      } catch (error) {
+        console.error('Could not preserve the save notification across reload:', error);
+        showAdminActionToast(message);
+        setTimeout(() => window.location.reload(), 2500);
+        return;
+      }
+
+      window.location.reload();
+    }
+
+    try {
+      const pendingAdminActionToast = sessionStorage.getItem(adminActionToastStorageKey);
+      if (pendingAdminActionToast) {
+        sessionStorage.removeItem(adminActionToastStorageKey);
+        showAdminActionToast(pendingAdminActionToast);
+      }
+    } catch (error) {
+      console.error('Could not read the pending save notification:', error);
+    }
+
     // Reusable AJAX Form Submission Function
     function handleAjaxSubmit(event, url, modalId) {
       event.preventDefault();
       const form = event.target;
-      const submitBtn = form.querySelector('.submit-btn');
+      const submitBtn = form.querySelector('.submit-btn')
+        || Array.from(form.elements).find(element => element.classList?.contains('submit-btn'));
+      if (!submitBtn) {
+        console.error('AJAX form is missing a submit button.');
+        alert('Could not find the save button. Please reload and try again.');
+        return;
+      }
       const originalBtnText = submitBtn.innerHTML;
 
       submitBtn.disabled = true;
@@ -128,7 +180,7 @@
           submitBtn.innerHTML = originalBtnText;
 
           if (data.status === 'success') {
-            window.location.reload();
+            reloadWithAdminActionToast(data.message || 'Changes saved successfully.');
           } else {
             alert(data.message);
           }

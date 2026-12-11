@@ -117,6 +117,35 @@ while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
   $settings[$row['setting_key']] = $row['setting_value'];
 }
 
+$badge_tab_settings = [
+  'process' => ['label' => 'Process', 'default_text' => '#ffffff', 'default_background' => '#dc3545'],
+  'assign' => ['label' => 'Assign', 'default_text' => '#212529', 'default_background' => '#ffc107'],
+  'order-requests' => ['label' => 'Requests', 'default_text' => '#212529', 'default_background' => '#ffc107'],
+  'order-issues' => ['label' => 'Order Issues', 'default_text' => '#ffffff', 'default_background' => '#dc3545'],
+  'baki_list' => ['label' => 'Baki List', 'default_text' => '#ffffff', 'default_background' => '#dc3545'],
+];
+$legacy_badge_text_color = $settings['admin_count_badge_text_color'] ?? '';
+$legacy_badge_background_color = $settings['admin_count_badge_background_color'] ?? '';
+if (!preg_match('/^#[0-9A-Fa-f]{6}$/D', (string)$legacy_badge_text_color)) {
+  $legacy_badge_text_color = '';
+}
+if (!preg_match('/^#[0-9A-Fa-f]{6}$/D', (string)$legacy_badge_background_color)) {
+  $legacy_badge_background_color = '';
+}
+foreach ($badge_tab_settings as $tab_key => &$tab_settings) {
+  $text_key = 'admin_count_badge_' . $tab_key . '_text_color';
+  $background_key = 'admin_count_badge_' . $tab_key . '_background_color';
+  $text_color = $settings[$text_key] ?? $legacy_badge_text_color;
+  $background_color = $settings[$background_key] ?? $legacy_badge_background_color;
+  $tab_settings['text_color'] = is_string($text_color) && preg_match('/^#[0-9A-Fa-f]{6}$/D', $text_color)
+    ? $text_color
+    : $tab_settings['default_text'];
+  $tab_settings['background_color'] = is_string($background_color) && preg_match('/^#[0-9A-Fa-f]{6}$/D', $background_color)
+    ? $background_color
+    : $tab_settings['default_background'];
+}
+unset($tab_settings);
+
 include_once 'includes/header.php';
 ?>
 <style>
@@ -212,6 +241,7 @@ include_once 'includes/header.php';
 <div class="card border-0 shadow-sm flex-grow-1 overflow-y-auto p-4 mb-3">
   <form id="siteSettingsForm" enctype="multipart/form-data" onsubmit="handleAjaxSubmit(event, 'core/setting_update_core.php', '#siteSettingsForm')">
     <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($site_settings_csrf, ENT_QUOTES, 'UTF-8'); ?>">
+    <input type="hidden" name="action" value="save_site_settings">
     
     <h5 class="mb-3">
       <button class="btn btn-link settings-section-toggle d-flex align-items-center justify-content-between w-100 p-0 text-start text-decoration-none fw-bold text-primary" type="button" data-bs-toggle="collapse" data-bs-target="#generalInformationSection" aria-expanded="true" aria-controls="generalInformationSection">
@@ -282,6 +312,42 @@ include_once 'includes/header.php';
     <hr class="my-4">
 
     <h5 class="mb-3">
+      <button class="btn btn-link settings-section-toggle d-flex align-items-center justify-content-between w-100 p-0 text-start text-decoration-none fw-bold text-primary" type="button" data-bs-toggle="collapse" data-bs-target="#adminBadgeSettingsSection" aria-expanded="true" aria-controls="adminBadgeSettingsSection">
+        <span><i class="bi bi-123 me-2"></i>Admin Count Badge Colors</span><i class="bi bi-chevron-down ms-2" aria-hidden="true"></i>
+      </button>
+    </h5>
+    <div class="collapse show" id="adminBadgeSettingsSection">
+        <p class="text-muted small mb-3">Set separate text and background colors for each admin tab's count badge.</p>
+        <div class="row g-3 mb-4">
+          <?php foreach ($badge_tab_settings as $tab_key => $tab_settings): ?>
+            <?php $id_suffix = str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', $tab_key))); ?>
+            <div class="col-md-6">
+              <div class="border rounded p-3 h-100">
+                <h6 class="fw-semibold mb-3"><?= htmlspecialchars($tab_settings['label'], ENT_QUOTES, 'UTF-8'); ?></h6>
+                <div class="row g-2">
+                  <div class="col-sm-6">
+                    <label class="form-label small" for="adminCountBadge<?= $id_suffix; ?>TextColor">Text color</label>
+                    <input type="color" id="adminCountBadge<?= $id_suffix; ?>TextColor" name="admin_count_badge_<?= htmlspecialchars($tab_key, ENT_QUOTES, 'UTF-8'); ?>_text_color" class="form-control form-control-color w-100" value="<?= htmlspecialchars($tab_settings['text_color'], ENT_QUOTES, 'UTF-8'); ?>">
+                  </div>
+                  <div class="col-sm-6">
+                    <label class="form-label small" for="adminCountBadge<?= $id_suffix; ?>BackgroundColor">Background color</label>
+                    <input type="color" id="adminCountBadge<?= $id_suffix; ?>BackgroundColor" name="admin_count_badge_<?= htmlspecialchars($tab_key, ENT_QUOTES, 'UTF-8'); ?>_background_color" class="form-control form-control-color w-100" value="<?= htmlspecialchars($tab_settings['background_color'], ENT_QUOTES, 'UTF-8'); ?>">
+                  </div>
+                </div>
+              </div>
+            </div>
+          <?php endforeach; ?>
+        </div>
+      <div class="text-end mb-4">
+        <button type="button" class="btn btn-outline-primary px-4" onclick="saveAdminBadgeColors(this)">
+          <i class="bi bi-check-circle me-1"></i> Save Badge Colors
+        </button>
+      </div>
+      </div>
+
+    <hr class="my-4">
+
+    <h5 class="mb-3">
       <button class="btn btn-link settings-section-toggle d-flex align-items-center justify-content-between w-100 p-0 text-start text-decoration-none fw-bold text-primary" type="button" data-bs-toggle="collapse" data-bs-target="#brandingMediaSection" aria-expanded="true" aria-controls="brandingMediaSection">
         <span><i class="bi bi-image me-2"></i>Branding &amp; Media</span><i class="bi bi-chevron-down ms-2" aria-hidden="true"></i>
       </button>
@@ -318,5 +384,44 @@ include_once 'includes/header.php';
   </form>
 </div>
   </div>
+
+<script>
+async function saveAdminBadgeColors(button) {
+  const form = document.getElementById('siteSettingsForm');
+  const csrfInput = form?.querySelector('input[name="csrf_token"]');
+  const colorInputs = form?.querySelectorAll('input[type="color"][name^="admin_count_badge_"]');
+  if (!csrfInput || !colorInputs || colorInputs.length !== 10) {
+    alert('Badge color settings could not be found. Reload the page and try again.');
+    return;
+  }
+
+  const originalText = button.innerHTML;
+  const formData = new FormData();
+  formData.append('action', 'save_admin_badge_colors');
+  formData.append('csrf_token', csrfInput.value);
+  colorInputs.forEach(input => formData.append(input.name, input.value));
+  button.disabled = true;
+  button.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span> Saving...';
+
+  try {
+    const response = await fetch('core/setting_update_core.php', {
+      method: 'POST',
+      body: formData
+    });
+    const result = await response.json();
+    if (!response.ok || result.status !== 'success') {
+      alert(result.message || 'Badge colors could not be saved.');
+      return;
+    }
+    reloadWithAdminActionToast(result.message || 'Admin tab badge colors saved successfully.');
+  } catch (error) {
+    console.error('Saving admin badge colors failed:', error);
+    alert('Badge colors could not be saved. Check your connection and try again.');
+  } finally {
+    button.disabled = false;
+    button.innerHTML = originalText;
+  }
+}
+</script>
 
 <?php include_once 'includes/footer.php'; ?>

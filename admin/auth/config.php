@@ -98,7 +98,7 @@ function admin_permission_tabs(): array
 {
     return [
         'dashboard' => 'Dashboard',
-        'sales'            => 'Sales',
+        'sales'            => 'Cash Memo',
         'baki_list'        => 'Baki List',
         'sales-invoices'   => 'Invoices',
         'products' => 'Products',

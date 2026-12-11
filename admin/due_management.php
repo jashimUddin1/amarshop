@@ -103,9 +103,15 @@ $history_stmt = $pdo->query("
 $payment_history = $history_stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $total_due_sum = 0;
+$due_customer_keys = [];
 foreach ($due_sales as $ds) {
     $total_due_sum += (int)round((float)$ds['due_amount']);
+    $customer_phone = trim((string)($ds['customer_phone'] ?? ''));
+    $customer_name = strtolower(trim((string)($ds['customer_name'] ?? '')));
+    $customer_key = $customer_phone !== '' ? 'phone:' . $customer_phone : 'name:' . $customer_name;
+    $due_customer_keys[$customer_key] = true;
 }
+$due_customer_count = count($due_customer_keys);
 
 $total_collected_sum = (int)round((float)$pdo->query("SELECT COALESCE(SUM(paid_amount), 0) FROM due_payments")->fetchColumn());
 
@@ -135,7 +141,7 @@ include_once 'includes/header.php';
 
     <!-- Summary Cards -->
     <div class="row g-3 mb-3">
-      <div class="col-md-4">
+      <div class="col-md-3">
         <div class="card border-0 shadow-sm">
           <div class="card-body py-3">
             <div class="text-muted small">Total Baki (Receivable)</div>
@@ -143,7 +149,15 @@ include_once 'includes/header.php';
           </div>
         </div>
       </div>
-      <div class="col-md-4">
+      <div class="col-md-3">
+        <div class="card border-0 shadow-sm">
+          <div class="card-body py-3">
+            <div class="text-muted small">Customers with Due</div>
+            <div class="fs-4 fw-bold text-danger"><?= number_format($due_customer_count); ?></div>
+          </div>
+        </div>
+      </div>
+      <div class="col-md-3">
         <div class="card border-0 shadow-sm">
           <div class="card-body py-3">
             <div class="text-muted small">Pending Due Invoices</div>
@@ -151,7 +165,7 @@ include_once 'includes/header.php';
           </div>
         </div>
       </div>
-      <div class="col-md-4">
+      <div class="col-md-3">
         <div class="card border-0 shadow-sm">
           <div class="card-body py-3">
             <div class="text-muted small">Total Baki Collected</div>

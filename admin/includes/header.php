@@ -2,6 +2,7 @@
 require_once __DIR__ . '/../../core/user_profile_picture.php';
 require_once __DIR__ . '/../../core/order_admin.php';
 require_once __DIR__ . '/../../core/order_status.php';
+require_once __DIR__ . '/../core/site_settings.php';
 
 if (session_status() === PHP_SESSION_NONE) {
   session_start();
@@ -12,6 +13,7 @@ $admin_profile_picture = !empty($_SESSION['user_id'])
 
 ensure_order_requests_table($pdo);
 ensure_order_issues_table($pdo);
+ensure_site_settings_table($pdo);
 $orders_to_pack_count = (int)$pdo->query("
   SELECT COUNT(*) FROM orders
   WHERE LOWER(order_status) IN ('processing', 'pending', 'confirmed', 'picked', 'packed')
@@ -22,10 +24,59 @@ $ready_for_delivery_count = (int)$pdo->query("
 ")->fetchColumn();
 $pending_order_request_count = (int)$pdo->query("SELECT COUNT(*) FROM order_requests WHERE status = 'pending'")->fetchColumn();
 $pending_order_issue_count = (int)$pdo->query("SELECT COUNT(*) FROM order_issues WHERE status = 'pending'")->fetchColumn();
+$pending_due_customer_count = (int)$pdo->query("
+  SELECT COUNT(DISTINCT CASE
+    WHEN customer_phone IS NOT NULL AND TRIM(customer_phone) <> '' THEN CONCAT('phone:', TRIM(customer_phone))
+    ELSE CONCAT('name:', LOWER(TRIM(COALESCE(customer_name, ''))))
+  END)
+  FROM sales
+  WHERE due_amount > 0
+")->fetchColumn();
+$admin_count_badge_defaults = [
+  'process' => ['text_color' => '#ffffff', 'background_color' => '#dc3545'],
+  'assign' => ['text_color' => '#212529', 'background_color' => '#ffc107'],
+  'order-requests' => ['text_color' => '#212529', 'background_color' => '#ffc107'],
+  'order-issues' => ['text_color' => '#ffffff', 'background_color' => '#dc3545'],
+  'baki_list' => ['text_color' => '#ffffff', 'background_color' => '#dc3545'],
+];
+$badge_setting_keys = ['admin_count_badge_text_color', 'admin_count_badge_background_color'];
+foreach (array_keys($admin_count_badge_defaults) as $tab_key) {
+  $badge_setting_keys[] = 'admin_count_badge_' . $tab_key . '_text_color';
+  $badge_setting_keys[] = 'admin_count_badge_' . $tab_key . '_background_color';
+}
+$badge_placeholders = implode(', ', array_fill(0, count($badge_setting_keys), '?'));
+$badge_color_stmt = $pdo->prepare("
+  SELECT setting_key, setting_value
+  FROM site_settings
+  WHERE setting_key IN ({$badge_placeholders})
+");
+$badge_color_stmt->execute($badge_setting_keys);
+$stored_badge_colors = [];
+foreach ($badge_color_stmt->fetchAll(PDO::FETCH_ASSOC) as $badge_color) {
+  $setting_key = (string)$badge_color['setting_key'];
+  $setting_value = (string)($badge_color['setting_value'] ?? '');
+  if (preg_match('/^#[0-9A-Fa-f]{6}$/D', $setting_value)) {
+    $stored_badge_colors[$setting_key] = $setting_value;
+  }
+}
+$legacy_badge_colors = [
+  'text_color' => $stored_badge_colors['admin_count_badge_text_color'] ?? null,
+  'background_color' => $stored_badge_colors['admin_count_badge_background_color'] ?? null,
+];
+$admin_count_badge_colors = [];
+foreach ($admin_count_badge_defaults as $tab_key => $defaults) {
+  $admin_count_badge_colors[$tab_key] = [];
+  foreach (['text_color', 'background_color'] as $color_type) {
+    $setting_key = 'admin_count_badge_' . $tab_key . '_' . $color_type;
+    $admin_count_badge_colors[$tab_key][$color_type] = $stored_badge_colors[$setting_key]
+      ?? $legacy_badge_colors[$color_type]
+      ?? $defaults[$color_type];
+  }
+}
 
 $admin_nav_links = [
   ['key' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'speedometer2', 'href' => 'index.php'],
-  ['key' => 'sales', 'label' => 'Sales', 'icon' => 'cash-coin', 'href' => 'sales_manage.php'],
+  ['key' => 'sales', 'label' => 'Cash Memo', 'icon' => 'cash-coin', 'href' => 'sales_manage.php'],
   ['key' => 'baki_list', 'label' => 'Baki List', 'icon' => 'journal-text', 'href' => 'due_management.php'],
   ['key' => 'sales-invoices', 'label' => 'Invoices', 'icon' => 'receipt', 'href' => 'sales_invoices.php'],
   ['key' => 'products', 'label' => 'Products', 'icon' => 'box-seam', 'href' => 'products.php'],
@@ -59,6 +110,13 @@ $admin_nav_links = [
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css" rel="stylesheet">
   <style>
+    <?php foreach ($admin_count_badge_colors as $tab_key => $colors): ?>
+    .admin-count-badge[data-count-tab="<?= htmlspecialchars($tab_key, ENT_QUOTES, 'UTF-8'); ?>"] {
+      background-color: <?= htmlspecialchars($colors['background_color'], ENT_QUOTES, 'UTF-8'); ?> !important;
+      color: <?= htmlspecialchars($colors['text_color'], ENT_QUOTES, 'UTF-8'); ?> !important;
+    }
+    <?php endforeach; ?>
+
     .admin-topbar {
       min-height: 80px;
       display: flex;
@@ -228,10 +286,11 @@ $admin_nav_links = [
             <li class="nav-item">
               <a class="nav-link <?= ($current_page ?? '') === $link['key'] ? 'active' : 'text-body'; ?>" href="<?= htmlspecialchars(base_url($link['href']), ENT_QUOTES, 'UTF-8'); ?>">
                 <i class="bi bi-<?= htmlspecialchars($link['icon'], ENT_QUOTES, 'UTF-8'); ?> me-2"></i><?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?>
-                <?php if ($link['key'] === 'process' && $orders_to_pack_count > 0): ?><span class="badge text-bg-danger ms-1"><?= $orders_to_pack_count; ?></span><?php endif; ?>
-                <?php if ($link['key'] === 'assign' && $ready_for_delivery_count > 0): ?><span class="badge text-bg-warning ms-1"><?= $ready_for_delivery_count; ?></span><?php endif; ?>
-                <?php if ($link['key'] === 'order-requests' && $pending_order_request_count > 0): ?><span class="badge text-bg-warning ms-1"><?= $pending_order_request_count; ?></span><?php endif; ?>
-                <?php if ($link['key'] === 'order-issues' && $pending_order_issue_count > 0): ?><span class="badge text-bg-danger ms-1"><?= $pending_order_issue_count; ?></span><?php endif; ?>
+                <?php if ($link['key'] === 'process' && $orders_to_pack_count > 0): ?><span class="badge admin-count-badge ms-1" data-count-tab="process"><?= $orders_to_pack_count; ?></span><?php endif; ?>
+                <?php if ($link['key'] === 'assign' && $ready_for_delivery_count > 0): ?><span class="badge admin-count-badge ms-1" data-count-tab="assign"><?= $ready_for_delivery_count; ?></span><?php endif; ?>
+                <?php if ($link['key'] === 'order-requests' && $pending_order_request_count > 0): ?><span class="badge admin-count-badge ms-1" data-count-tab="order-requests"><?= $pending_order_request_count; ?></span><?php endif; ?>
+                <?php if ($link['key'] === 'order-issues' && $pending_order_issue_count > 0): ?><span class="badge admin-count-badge ms-1" data-count-tab="order-issues"><?= $pending_order_issue_count; ?></span><?php endif; ?>
+                <?php if ($link['key'] === 'baki_list' && $pending_due_customer_count > 0): ?><span class="badge admin-count-badge ms-1" data-count-tab="baki_list"><?= $pending_due_customer_count; ?></span><?php endif; ?>
               </a>
             </li>
           <?php endif; ?>
@@ -258,10 +317,11 @@ $admin_nav_links = [
               <li class="nav-item">
                 <a class="nav-link <?= ($current_page ?? '') === $link['key'] ? 'active' : 'text-body'; ?>" href="<?= htmlspecialchars(base_url($link['href']), ENT_QUOTES, 'UTF-8'); ?>" aria-label="<?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?>" title="<?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?>">
                   <i class="bi bi-<?= htmlspecialchars($link['icon'], ENT_QUOTES, 'UTF-8'); ?> me-2" aria-hidden="true"></i><span class="sidebar-link-label"><?= htmlspecialchars($link['label'], ENT_QUOTES, 'UTF-8'); ?></span>
-                  <?php if ($link['key'] === 'process' && $orders_to_pack_count > 0): ?><span class="badge text-bg-danger ms-1 sidebar-badge"><?= $orders_to_pack_count; ?></span><?php endif; ?>
-                  <?php if ($link['key'] === 'assign' && $ready_for_delivery_count > 0): ?><span class="badge text-bg-warning ms-1 sidebar-badge"><?= $ready_for_delivery_count; ?></span><?php endif; ?>
-                  <?php if ($link['key'] === 'order-requests' && $pending_order_request_count > 0): ?><span class="badge text-bg-warning ms-1 sidebar-badge"><?= $pending_order_request_count; ?></span><?php endif; ?>
-                  <?php if ($link['key'] === 'order-issues' && $pending_order_issue_count > 0): ?><span class="badge text-bg-danger ms-1 sidebar-badge"><?= $pending_order_issue_count; ?></span><?php endif; ?>
+                  <?php if ($link['key'] === 'process' && $orders_to_pack_count > 0): ?><span class="badge admin-count-badge ms-1 sidebar-badge" data-count-tab="process"><?= $orders_to_pack_count; ?></span><?php endif; ?>
+                  <?php if ($link['key'] === 'assign' && $ready_for_delivery_count > 0): ?><span class="badge admin-count-badge ms-1 sidebar-badge" data-count-tab="assign"><?= $ready_for_delivery_count; ?></span><?php endif; ?>
+                  <?php if ($link['key'] === 'order-requests' && $pending_order_request_count > 0): ?><span class="badge admin-count-badge ms-1 sidebar-badge" data-count-tab="order-requests"><?= $pending_order_request_count; ?></span><?php endif; ?>
+                  <?php if ($link['key'] === 'order-issues' && $pending_order_issue_count > 0): ?><span class="badge admin-count-badge ms-1 sidebar-badge" data-count-tab="order-issues"><?= $pending_order_issue_count; ?></span><?php endif; ?>
+                  <?php if ($link['key'] === 'baki_list' && $pending_due_customer_count > 0): ?><span class="badge admin-count-badge ms-1 sidebar-badge" data-count-tab="baki_list"><?= $pending_due_customer_count; ?></span><?php endif; ?>
                 </a>
               </li>
             <?php endif; ?>
