@@ -71,6 +71,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $customer_phone    = trim($_POST['customer_phone'] ?? '');
         $discount_amt      = max(0, (int)round((float)($_POST['discount_amount'] ?? 0)));
         $note              = trim($_POST['note'] ?? '');
+        $sale_date         = trim((string)($_POST['sale_date'] ?? date('Y-m-d')));
+        $sale_date_parts   = explode('-', $sale_date);
+        if (count($sale_date_parts) !== 3 ||
+            !checkdate((int)$sale_date_parts[1], (int)$sale_date_parts[2], (int)$sale_date_parts[0])) {
+            throw new RuntimeException('Please select a valid sale date.');
+        }
 
         $product_ids = $_POST['product_id'] ?? [];
         $quantities  = $_POST['quantity'] ?? [];
@@ -219,9 +225,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         }
 
         $customer_name = $raw_customer_name !== '' ? $raw_customer_name : 'Walk-in Customer';
-        $invoice_no    = 'INV-' . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
+        $invoice_no    = 'TMP-' . strtoupper(bin2hex(random_bytes(8)));
         $created_by    = $_SESSION['user_id'] ?? ($_SESSION['admin_id'] ?? null);
         $now           = date('Y-m-d H:i:s');
+        $sale_created_at = $sale_date . ' ' . date('H:i:s');
 
         $sale_stmt = $pdo->prepare("
             INSERT INTO sales (invoice_no, customer_name, customer_phone, sub_total, discount_amount, grand_total, paid_amount, due_amount, note, created_by, created_at)
@@ -238,10 +245,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             'due_amount'      => $due_amount,
             'note'            => $note,
             'created_by'      => $created_by,
-            'created_at'      => $now,
+            'created_at'      => $sale_created_at,
         ]);
 
         $sale_id = (int)$pdo->lastInsertId();
+        $invoice_no = str_pad((string)$sale_id, 3, '0', STR_PAD_LEFT);
+        $pdo->prepare('UPDATE sales SET invoice_no = :invoice_no WHERE id = :id')
+            ->execute(['invoice_no' => $invoice_no, 'id' => $sale_id]);
 
         $item_insert_stmt = $pdo->prepare("
             INSERT INTO sale_items (sale_id, product_id, product_code, product_name, purchase_price, sell_price, quantity, total_price)
@@ -439,17 +449,21 @@ include_once 'includes/header.php';
         <input type="hidden" name="action" value="create_sale">
 
         <div class="row g-3 mb-3">
-          <div class="col-md-4">
+          <div class="col-md-3">
             <label class="form-label" id="customerNameLabel">
               Customer Name <span class="text-danger d-none" id="customerRequiredStar">* (বাকির জন্য আবশ্যক)</span>
             </label>
             <input type="text" name="customer_name" id="customerNameInput" class="form-control" placeholder="Walk-in Customer">
           </div>
-          <div class="col-md-4">
+          <div class="col-md-3">
             <label class="form-label">Customer Phone</label>
             <input type="text" name="customer_phone" id="customerPhoneInput" class="form-control" placeholder="e.g. 017XXXXXXXX">
           </div>
-          <div class="col-md-4">
+          <div class="col-md-3">
+            <label class="form-label" for="saleDateInput">Sale Date</label>
+            <input type="date" name="sale_date" id="saleDateInput" class="form-control" value="<?= date('Y-m-d'); ?>" required>
+          </div>
+          <div class="col-md-3">
             <label class="form-label">Note (Optional)</label>
             <input type="text" name="note" class="form-control" placeholder="Cash / bKash / Note">
           </div>

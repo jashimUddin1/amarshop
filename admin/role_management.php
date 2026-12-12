@@ -199,7 +199,7 @@ include __DIR__ . '/includes/header.php';
                     <?php $staff_tab_available = $tab_key !== 'admin-users'; ?>
                     <div class="col-sm-6 col-lg-4 col-xl-3">
                         <label class="form-check">
-                            <input class="form-check-input" type="checkbox" name="tabs[]" value="<?= htmlspecialchars($tab_key, ENT_QUOTES, 'UTF-8'); ?>" <?= $staff_tab_available ? 'checked' : ''; ?> <?= $staff_tab_available ? '' : 'disabled'; ?>>
+                            <input class="form-check-input" type="checkbox" name="tabs[]" value="<?= htmlspecialchars($tab_key, ENT_QUOTES, 'UTF-8'); ?>" <?= $staff_tab_available && $tab_key !== 'delete-invoices' ? 'checked' : ''; ?> <?= $staff_tab_available ? '' : 'disabled'; ?>>
                             <span class="form-check-label"><?= htmlspecialchars($tab_label, ENT_QUOTES, 'UTF-8'); ?><?= $staff_tab_available ? '' : ' (restricted)'; ?></span>
                         </label>
                     </div>

@@ -101,6 +101,7 @@ function admin_permission_tabs(): array
         'sales'            => 'Cash Memo',
         'baki_list'        => 'Baki List',
         'sales-invoices'   => 'Invoices',
+        'delete-invoices'  => 'Delete Invoices',
         'products' => 'Products',
         'category' => 'Categories',
         'process' => 'Process',

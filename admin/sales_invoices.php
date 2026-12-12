@@ -3,6 +3,7 @@ require_once 'auth/config.php';
 require_admin();
 
 $can_edit_invoices = admin_can_manage_role_permissions((string)($_SESSION['user_role'] ?? ''));
+$can_delete_invoices = admin_can_access_tab('delete-invoices');
 
 // Edit invoice details and reconcile tracked product stock atomically.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_sale') {
@@ -28,6 +29,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
         $customer_name = trim((string)($_POST['customer_name'] ?? ''));
         $customer_phone = trim((string)($_POST['customer_phone'] ?? ''));
         $note = trim((string)($_POST['note'] ?? ''));
+        $invoice_date = trim((string)($_POST['invoice_date'] ?? ''));
+        $date_parts = explode('-', $invoice_date);
+        if (count($date_parts) !== 3 || !checkdate((int)$date_parts[1], (int)$date_parts[2], (int)$date_parts[0])) {
+            throw new RuntimeException('Please select a valid invoice date.');
+        }
 
         if ($sale_id <= 0 || !is_array($item_ids) || !is_array($quantities) ||
             !is_array($sell_prices) || !is_array($item_names) || !is_array($item_codes)) {
@@ -35,12 +41,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
         }
 
         $pdo->beginTransaction();
-        $sale_lock = $pdo->prepare('SELECT id, paid_amount FROM sales WHERE id = :id FOR UPDATE');
+        $sale_lock = $pdo->prepare('SELECT id, paid_amount, created_at FROM sales WHERE id = :id FOR UPDATE');
         $sale_lock->execute([':id' => $sale_id]);
         $sale = $sale_lock->fetch(PDO::FETCH_ASSOC);
         if (!$sale) {
             throw new RuntimeException('Invoice not found.');
         }
+        $created_at = $invoice_date . ' ' . date('H:i:s', strtotime((string)$sale['created_at']));
 
         $old_items_stmt = $pdo->prepare('SELECT * FROM sale_items WHERE sale_id = :sale_id ORDER BY id FOR UPDATE');
         $old_items_stmt->execute([':sale_id' => $sale_id]);
@@ -188,7 +195,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
         $update_sale = $pdo->prepare('
             UPDATE sales
             SET customer_name = :customer_name, customer_phone = :customer_phone,
-                sub_total = :sub_total, discount_amount = :discount_amount,
+                sub_total = :sub_total, discount_amount = :discount_amount, created_at = :created_at,
                 grand_total = :grand_total, due_amount = :due_amount, note = :note
             WHERE id = :id
         ');
@@ -197,6 +204,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
             ':customer_phone' => $customer_phone,
             ':sub_total' => $sub_total,
             ':discount_amount' => $discount_amount,
+            ':created_at' => $created_at,
             ':grand_total' => $grand_total,
             ':due_amount' => $due_amount,
             ':note' => $note,
@@ -219,6 +227,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
 
 // Handle Cancel/Delete Sale (Restores Stock)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete_sale') {
+    if (!$can_delete_invoices) {
+        http_response_code(403);
+        exit('You do not have permission to delete invoices.');
+    }
+
+    $submitted_csrf = $_POST['csrf_token'] ?? '';
+    if (!is_string($submitted_csrf) || !hash_equals(csrf_token(), $submitted_csrf)) {
+        http_response_code(400);
+        exit('Invalid request token.');
+    }
+
     try {
         $sale_id = (int)($_POST['sale_id'] ?? 0);
         if ($sale_id <= 0) {
@@ -438,6 +457,7 @@ include_once 'includes/header.php';
                       'id'              => $sid,
                       'invoice_no'      => $sale['invoice_no'],
                       'date'            => date('d M Y, h:i A', strtotime($sale['created_at'])),
+                      'invoice_date'    => date('Y-m-d', strtotime($sale['created_at'])),
                       'customer_name'   => $sale['customer_name'],
                       'customer_phone'  => $sale['customer_phone'] ?? '',
                       'note'            => $sale['note'] ?? '',
@@ -498,13 +518,16 @@ include_once 'includes/header.php';
                         <i class="bi bi-pencil"></i> Edit
                       </button>
                     <?php endif; ?>
-                    <form method="POST" action="sales_invoices.php" class="d-inline" onsubmit="return confirm('Delete this invoice? Sold stock will be added back to products.');">
-                      <input type="hidden" name="action" value="delete_sale">
-                      <input type="hidden" name="sale_id" value="<?= $sid; ?>">
-                      <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete & Restore Stock">
-                        <i class="bi bi-trash"></i>
-                      </button>
-                    </form>
+                    <?php if ($can_delete_invoices): ?>
+                      <form method="POST" action="sales_invoices.php" class="d-inline" onsubmit="return confirm('Delete this invoice? Sold stock will be added back to products.');">
+                        <input type="hidden" name="action" value="delete_sale">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($invoice_csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
+                        <input type="hidden" name="sale_id" value="<?= $sid; ?>">
+                        <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete & Restore Stock">
+                          <i class="bi bi-trash"></i>
+                        </button>
+                      </form>
+                    <?php endif; ?>
                   </td>
                 </tr>
               <?php endforeach; ?>
@@ -619,7 +642,7 @@ include_once 'includes/header.php';
 
 <?php if ($can_edit_invoices): ?>
 <div class="modal fade" id="editInvoiceModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-sm-down">
     <div class="modal-content">
       <form method="POST" action="sales_invoices.php" id="editInvoiceForm" onsubmit="return validateInvoiceEdit()">
         <input type="hidden" name="action" value="edit_sale">
@@ -629,7 +652,7 @@ include_once 'includes/header.php';
           <h5 class="modal-title">Edit Cash Memo <span id="editInvoiceNumber"></span></h5>
           <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
-        <div class="modal-body">
+        <div class="modal-body" style="overflow-y: auto;">
           <div class="row g-3 mb-3">
             <div class="col-md-4">
               <label class="form-label">Customer Name</label>
@@ -646,7 +669,7 @@ include_once 'includes/header.php';
           </div>
           <div class="d-flex justify-content-between align-items-center mb-2">
             <strong>Invoice items</strong>
-            <button type="button" class="btn btn-sm btn-outline-primary" onclick="addInvoiceEditItem()">
+            <button type="button" class="btn btn-sm btn-outline-primary" onclick="addInvoiceEditItem(null, true)">
               <i class="bi bi-plus-circle"></i> Add custom item
             </button>
           </div>
@@ -682,6 +705,10 @@ include_once 'includes/header.php';
           </div>
         </div>
         <div class="modal-footer">
+          <div class="me-auto">
+            <label class="form-label mb-1" for="editInvoiceDate">Invoice Date</label>
+            <input type="date" name="invoice_date" id="editInvoiceDate" class="form-control" required>
+          </div>
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
           <button type="submit" class="btn btn-primary"><i class="bi bi-check2-circle"></i> Save Invoice</button>
         </div>
@@ -749,6 +776,7 @@ function openEditInvoiceModal(btn) {
   const data = JSON.parse(btn.dataset.invoice);
   document.getElementById('editSaleId').value = data.id;
   document.getElementById('editInvoiceNumber').textContent = data.invoice_no;
+  document.getElementById('editInvoiceDate').value = data.invoice_date;
   document.getElementById('editCustomerName').value = data.customer_name || '';
   document.getElementById('editCustomerPhone').value = data.customer_phone || '';
   document.getElementById('editInvoiceNote').value = data.note || '';
@@ -762,7 +790,7 @@ function openEditInvoiceModal(btn) {
   bootstrap.Modal.getOrCreateInstance(document.getElementById('editInvoiceModal')).show();
 }
 
-function addInvoiceEditItem(item = null) {
+function addInvoiceEditItem(item = null, focusCode = false) {
   const tr = document.createElement('tr');
   const tracked = item && parseInt(item.product_id, 10) > 0;
   tr.innerHTML = `
@@ -789,6 +817,9 @@ function addInvoiceEditItem(item = null) {
   });
   document.getElementById('editInvoiceItems').appendChild(tr);
   recalculateInvoiceEdit();
+  if (focusCode) {
+    tr.querySelector('.edit-item-code').focus();
+  }
 }
 
 function recalculateInvoiceEdit() {
@@ -832,6 +863,37 @@ function validateInvoiceEdit() {
   }
   return true;
 }
+
+document.getElementById('editInvoiceForm')?.addEventListener('keydown', function (event) {
+  if (event.key !== 'Enter') return;
+
+  const input = event.target;
+  const row = input.closest('#editInvoiceItems tr');
+  if (!row) return;
+
+  let nextInput = null;
+  if (input.classList.contains('edit-item-code')) {
+    nextInput = row.querySelector('.edit-item-name');
+  } else if (input.classList.contains('edit-item-name')) {
+    nextInput = row.querySelector('.edit-item-quantity');
+  } else if (input.classList.contains('edit-item-quantity')) {
+    nextInput = row.querySelector('.edit-item-price');
+  } else if (input.classList.contains('edit-item-price')) {
+    nextInput = row.nextElementSibling?.querySelector('.edit-item-code');
+  } else {
+    return;
+  }
+
+  event.preventDefault();
+  if (nextInput) {
+    nextInput.focus();
+    if (typeof nextInput.select === 'function' && nextInput.tagName === 'INPUT') {
+      nextInput.select();
+    }
+  } else if (input.classList.contains('edit-item-price')) {
+    this.requestSubmit();
+  }
+});
 <?php endif; ?>
 
 function escapeHtml(str) {

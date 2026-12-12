@@ -144,30 +144,6 @@ if ($product_id !== null) {
         ];
     }
 
-    $offline_sales_stmt = $pdo->prepare("
-        SELECT s.id, s.receipt_no, s.created_at, si.product_id, si.quantity,
-               si.product_name, si.product_code, cashier.full_name AS action_by
-        FROM offline_pos_sales s
-        INNER JOIN offline_pos_sale_items si ON si.sale_id = s.id
-        LEFT JOIN offline_pos_users cashier ON cashier.id = s.cashier_id
-        WHERE si.product_id = :product_id
-        ORDER BY s.created_at DESC, s.id DESC
-    ");
-    $offline_sales_stmt->execute([':product_id' => $product_id]);
-    foreach ($offline_sales_stmt->fetchAll(PDO::FETCH_ASSOC) as $sale) {
-        $events[] = [
-            'id' => (int)$sale['id'],
-            'date' => (string)$sale['created_at'],
-            'product_id' => (int)$sale['product_id'],
-            'product_name' => (string)$sale['product_name'],
-            'product_code' => (string)$sale['product_code'],
-            'description' => 'POS Sale - Receipt ' . $sale['receipt_no'],
-            'quantity' => -(int)$sale['quantity'],
-            'balance' => null,
-            'action_by' => (string)($sale['action_by'] ?? 'System'),
-        ];
-    }
-
     $orders_stmt = $pdo->prepare("
         SELECT o.id, o.order_number, o.created_at, oi.product_id, oi.quantity,
                p.name AS product_name, p.product_code, u.customar_name AS action_by
