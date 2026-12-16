@@ -602,6 +602,48 @@ CREATE TABLE `sale_items` (
  CONSTRAINT `fk_sale_items_sale` FOREIGN KEY (`sale_id`) REFERENCES `sales` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE `sales_returns` (
+ `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+ `return_code` varchar(40) NOT NULL,
+ `sale_id` int(11) NOT NULL,
+ `total_amount` decimal(12,2) NOT NULL DEFAULT 0.00,
+ `refunded_amount` decimal(12,2) NOT NULL DEFAULT 0.00,
+ `reason` varchar(500) DEFAULT NULL,
+ `created_by_admin_id` bigint(20) unsigned NOT NULL,
+ `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+ PRIMARY KEY (`id`),
+ UNIQUE KEY `uq_sales_returns_code` (`return_code`),
+ KEY `idx_sales_returns_sale` (`sale_id`,`created_at`),
+ CONSTRAINT `fk_sales_returns_sale` FOREIGN KEY (`sale_id`) REFERENCES `sales` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE `sales_return_items` (
+ `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+ `return_id` bigint(20) unsigned NOT NULL,
+ `sale_item_id` int(11) NOT NULL,
+ `product_id` int(11) NOT NULL DEFAULT 0,
+ `quantity` int(10) unsigned NOT NULL,
+ `unit_price` decimal(12,2) NOT NULL,
+ `line_total` decimal(12,2) NOT NULL,
+ PRIMARY KEY (`id`),
+ KEY `idx_sales_return_items_return` (`return_id`,`id`),
+ KEY `idx_sales_return_items_sale_item` (`sale_item_id`),
+ CONSTRAINT `fk_sales_return_items_return` FOREIGN KEY (`return_id`) REFERENCES `sales_returns` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE `cash_flow_entries` (
+ `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+ `entry_type` varchar(10) NOT NULL,
+ `entry_date` date NOT NULL,
+ `title` varchar(180) NOT NULL,
+ `amount` decimal(12,2) NOT NULL,
+ `note` varchar(500) DEFAULT NULL,
+ `created_by_admin_id` bigint(20) unsigned DEFAULT NULL,
+ `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+ PRIMARY KEY (`id`),
+ KEY `idx_cash_flow_entries_date` (`entry_date`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE `site_settings` (
  `id` int(11) NOT NULL AUTO_INCREMENT,
  `setting_key` varchar(100) NOT NULL,

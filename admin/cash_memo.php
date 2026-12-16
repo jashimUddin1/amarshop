@@ -288,14 +288,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $pdo->commit();
         $due_msg = $due_amount > 0 ? " | Due ({$customer_name}): " . number_format($due_amount, 0) : " | Full Paid";
         $_SESSION['success'] = "Sale recorded! Invoice: {$invoice_no}{$due_msg}";
-        header("Location: sales_manage.php");
+        header("Location: cash_memo.php");
         exit;
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
         $_SESSION['error'] = $e->getMessage();
-        header("Location: sales_manage.php");
+        header("Location: cash_memo.php");
         exit;
     }
 }
@@ -369,8 +369,8 @@ include_once 'includes/header.php';
 <div class="sales-page-scroll-container px-2">
   <div class="my-3">
     <!-- Summary Cards -->
-    <div class="row g-3">
-      <div class="col-md-3">
+    <div class="row g-1">
+      <div class="col-2">
         <div class="card border-0 shadow-sm">
           <div class="card-body py-3">
             <div class="text-muted small">Today's Sales</div>
@@ -378,7 +378,7 @@ include_once 'includes/header.php';
           </div>
         </div>
       </div>
-      <div class="col-md-3">
+      <div class="col-2">
         <div class="card border-0 shadow-sm">
           <div class="card-body py-3">
             <div class="text-muted small">Total Sales</div>
@@ -386,7 +386,7 @@ include_once 'includes/header.php';
           </div>
         </div>
       </div>
-      <div class="col-md-3">
+      <div class="col-3">
         <div class="card border-0 shadow-sm">
           <div class="card-body py-3">
             <div class="text-muted small">Estimated Net Profit</div>
@@ -394,24 +394,27 @@ include_once 'includes/header.php';
           </div>
         </div>
       </div>
-      <div class="col-md-3">
+      <div class="col-3">
         <div class="card border-0 shadow-sm">
           <div class="card-body py-3">
-            <div class="text-muted small mb-2">
-              Total Baki (Due): <strong class="text-danger"><?= number_format((int)round((float)$sales_stats['total_due']), 0); ?></strong>
-            </div>
-            <div class="d-flex gap-2 flex-wrap">
-              <a href="sales_invoices.php" class="btn btn-sm btn-primary">
-                <i class="bi bi-receipt"></i> Invoices
-              </a>
-              <a href="due_management.php" class="btn btn-sm btn-danger">
-                <i class="bi bi-journal-text"></i> Baki List
-                <?php if ($pending_due_customer_count > 0): ?><span class="badge admin-count-badge ms-1" data-count-tab="baki_list"><?= $pending_due_customer_count; ?></span><?php endif; ?>
-              </a>
-            </div>
+            <div class="text-muted small">Total Baki (Due)</div>
+            <div class="fs-4 fw-bold"><strong class="text-danger"><?= number_format((int)round((float)$sales_stats['total_due']), 0); ?></strong></div>
+            
           </div>
         </div>
       </div>
+
+      <div class="col-2">
+        <div class="card border-0 shadow-sm">
+          <div class="card-body py-3">
+            <div class="text-muted small">নগদান হিসাব</div>
+            <a href="cash_flow.php" class="btn btn-sm btn-outline-primary mt-2">
+              <i class="bi bi-cash-stack"></i> Cash Flow
+            </a>
+          </div>
+        </div>
+      </div>
+
     </div>
   </div>
 
@@ -445,25 +448,25 @@ include_once 'includes/header.php';
       </div>
     </div>
     <div class="card-body">
-      <form method="POST" action="sales_manage.php" id="saleForm" onsubmit="return validateSaleForm()">
+      <form method="POST" action="cash_memo.php" id="saleForm" onsubmit="return validateSaleForm()">
         <input type="hidden" name="action" value="create_sale">
 
         <div class="row g-3 mb-3">
-          <div class="col-md-3">
+          <div class="col-3">
             <label class="form-label" id="customerNameLabel">
               Customer Name <span class="text-danger d-none" id="customerRequiredStar">* (বাকির জন্য আবশ্যক)</span>
             </label>
             <input type="text" name="customer_name" id="customerNameInput" class="form-control" placeholder="Walk-in Customer">
           </div>
-          <div class="col-md-3">
+          <div class="col-3">
             <label class="form-label">Customer Phone</label>
             <input type="text" name="customer_phone" id="customerPhoneInput" class="form-control" placeholder="e.g. 017XXXXXXXX">
           </div>
-          <div class="col-md-3">
+          <div class="col-3">
             <label class="form-label" for="saleDateInput">Sale Date</label>
             <input type="date" name="sale_date" id="saleDateInput" class="form-control" value="<?= date('Y-m-d'); ?>" required>
           </div>
-          <div class="col-md-3">
+          <div class="col-3">
             <label class="form-label">Note (Optional)</label>
             <input type="text" name="note" class="form-control" placeholder="Cash / bKash / Note">
           </div>
@@ -632,6 +635,39 @@ function removeSaleRow(btn) {
   }
 }
 
+document.getElementById('saleItemsBody').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.defaultPrevented) return;
+
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement)) return;
+
+  if (input.classList.contains('product-search-input')) {
+    const row = input.closest('tr');
+    const hasProduct = row.querySelector('.product-id-input').value !== '';
+    const isCustomEntry = document.getElementById('allowCustomItems').checked && input.value.trim() !== '';
+    if (hasProduct || isCustomEntry) {
+      event.preventDefault();
+      const priceInput = row.querySelector('.price-input');
+      priceInput.focus();
+      priceInput.select();
+    }
+  } else if (input.classList.contains('price-input')) {
+    event.preventDefault();
+    const quantityInput = input.closest('tr').querySelector('.qty-input');
+    quantityInput.focus();
+    quantityInput.select();
+  } else if (input.classList.contains('qty-input')) {
+    event.preventDefault();
+    const row = input.closest('tr');
+    const nextRow = row.nextElementSibling;
+    if (nextRow && nextRow.classList.contains('sale-item-row')) {
+      nextRow.querySelector('.product-search-input').focus();
+    } else {
+      addSaleRow(true);
+    }
+  }
+});
+
 function handleProductSearch(inputEl) {
   const row = inputEl.closest('tr');
   const hiddenIdInput = row.querySelector('.product-id-input');
@@ -652,7 +688,7 @@ function handleProductSearch(inputEl) {
   }
 
   searchDebounceTimer = setTimeout(() => {
-    fetch(`sales_manage.php?ajax_search_product=${encodeURIComponent(query)}`)
+    fetch(`cash_memo.php?ajax_search_product=${encodeURIComponent(query)}`)
       .then(res => res.json())
       .then(products => {
         renderSuggestions(row, products);

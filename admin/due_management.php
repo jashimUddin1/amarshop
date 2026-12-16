@@ -1,12 +1,19 @@
 <?php
 require_once 'auth/config.php';
+require_once __DIR__ . '/../core/sales_admin.php';
 require_admin();
+ensure_sales_return_tables($pdo);
 
 $page_title = "Baki (Due) Management";
 $current_page = "baki_list";
 
 // Handle Due Collection Payment
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'collect_due') {
+    $return_phone = is_string($_POST['return_customer_phone'] ?? null) ? trim($_POST['return_customer_phone']) : '';
+    $return_name = is_string($_POST['return_customer_name'] ?? null) ? trim($_POST['return_customer_name']) : '';
+    $redirect_to = $return_phone !== ''
+        ? 'due_ledger.php?phone=' . rawurlencode($return_phone)
+        : ($return_name !== '' ? 'due_ledger.php?name=' . rawurlencode($return_name) : 'due_management.php');
     try {
         $sale_id     = (int)($_POST['sale_id'] ?? 0);
         $collect_amt = max(0, (int)round((float)($_POST['collect_amount'] ?? 0)));
@@ -67,30 +74,76 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $pdo->commit();
         $status_txt = $new_due === 0 ? "Full Due Cleared!" : "Remaining Due: {$new_due}";
         $_SESSION['success'] = "Collected {$collect_amt} from {$sale['customer_name']} ({$sale['invoice_no']}). {$status_txt}";
-        header("Location: due_management.php");
+        header('Location: ' . $redirect_to);
         exit;
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
         $_SESSION['error'] = $e->getMessage();
-        header("Location: due_management.php");
+        header('Location: ' . $redirect_to);
         exit;
     }
 }
 
-// Fetch all pending due sales
+// Group outstanding invoices by customer and include payment activity in the sort order.
 $due_stmt = $pdo->query("
-    SELECT 
-        s.*,
-        GROUP_CONCAT(CONCAT(si.product_name, ' (', si.quantity, ')') SEPARATOR ', ') AS items_summary
+    SELECT
+        s.id,
+        s.customer_name,
+        s.customer_phone,
+        s.due_amount,
+        GREATEST(
+            s.created_at,
+            COALESCE(dp.last_payment_at, s.created_at),
+            COALESCE(sr.last_return_at, s.created_at)
+        ) AS last_updated
     FROM sales s
-    LEFT JOIN sale_items si ON si.sale_id = s.id
-    WHERE s.due_amount > 0
-    GROUP BY s.id
-    ORDER BY s.id DESC
+    LEFT JOIN (
+        SELECT sale_id, MAX(created_at) AS last_payment_at
+        FROM due_payments
+        GROUP BY sale_id
+    ) dp ON dp.sale_id = s.id
+    LEFT JOIN (
+        SELECT sale_id, MAX(created_at) AS last_return_at
+        FROM sales_returns
+        GROUP BY sale_id
+    ) sr ON sr.sale_id = s.id
+    ORDER BY last_updated DESC, s.id DESC
 ");
-$due_sales = $due_stmt->fetchAll(PDO::FETCH_ASSOC);
+$all_sales = $due_stmt->fetchAll(PDO::FETCH_ASSOC);
+$due_customers = [];
+foreach ($all_sales as $sale) {
+    $customer_phone = trim((string)($sale['customer_phone'] ?? ''));
+    $customer_name = trim((string)($sale['customer_name'] ?? ''));
+    $customer_key = $customer_phone !== ''
+        ? 'phone:' . strtolower($customer_phone)
+        : 'name:' . strtolower($customer_name);
+
+    if (!isset($due_customers[$customer_key])) {
+        $due_customers[$customer_key] = [
+            'customer_name' => $customer_name !== '' ? $customer_name : 'Walk-in Customer',
+            'customer_phone' => $customer_phone,
+            'due_amount' => 0.0,
+            'pending_invoices' => 0,
+            'last_updated' => (string)$sale['last_updated'],
+        ];
+    }
+    if (strtotime((string)$sale['last_updated']) > strtotime($due_customers[$customer_key]['last_updated'])) {
+        $due_customers[$customer_key]['last_updated'] = (string)$sale['last_updated'];
+    }
+    if ((float)$sale['due_amount'] > 0) {
+        $due_customers[$customer_key]['due_amount'] += (float)$sale['due_amount'];
+        $due_customers[$customer_key]['pending_invoices']++;
+    }
+}
+$due_customers = array_values(array_filter(
+    $due_customers,
+    static fn(array $customer): bool => $customer['due_amount'] > 0
+));
+usort($due_customers, static function (array $left, array $right): int {
+    return strcmp($right['last_updated'], $left['last_updated']);
+});
 
 // Fetch recent due collection history
 $history_stmt = $pdo->query("
@@ -102,16 +155,13 @@ $history_stmt = $pdo->query("
 ");
 $payment_history = $history_stmt->fetchAll(PDO::FETCH_ASSOC);
 
-$total_due_sum = 0;
-$due_customer_keys = [];
-foreach ($due_sales as $ds) {
-    $total_due_sum += (int)round((float)$ds['due_amount']);
-    $customer_phone = trim((string)($ds['customer_phone'] ?? ''));
-    $customer_name = strtolower(trim((string)($ds['customer_name'] ?? '')));
-    $customer_key = $customer_phone !== '' ? 'phone:' . $customer_phone : 'name:' . $customer_name;
-    $due_customer_keys[$customer_key] = true;
+$total_due_sum = 0.0;
+$due_invoice_count = 0;
+foreach ($due_customers as $customer) {
+    $total_due_sum += $customer['due_amount'];
+    $due_invoice_count += $customer['pending_invoices'];
 }
-$due_customer_count = count($due_customer_keys);
+$due_customer_count = count($due_customers);
 
 $total_collected_sum = (int)round((float)$pdo->query("SELECT COALESCE(SUM(paid_amount), 0) FROM due_payments")->fetchColumn());
 
@@ -129,15 +179,6 @@ include_once 'includes/header.php';
 
 <div class="due-page-scroll-container px-2">
   <div class="my-3">
-    <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-3">
-      <a href="sales_manage.php" class="btn btn-success">
-        <i class="bi bi-cart-plus"></i> New Sale
-      </a>
-      <h2 class="h3 mb-0 text-center flex-grow-1">Baki (Due) Management</h2>
-      <a href="sales_invoices.php" class="btn btn-outline-primary">
-        <i class="bi bi-receipt"></i> All Invoices
-      </a>
-    </div>
 
     <!-- Summary Cards -->
     <div class="row g-3 mb-3">
@@ -161,7 +202,7 @@ include_once 'includes/header.php';
         <div class="card border-0 shadow-sm">
           <div class="card-body py-3">
             <div class="text-muted small">Pending Due Invoices</div>
-            <div class="fs-4 fw-bold text-warning"><?= count($due_sales); ?></div>
+            <div class="fs-4 fw-bold text-warning"><?= $due_invoice_count; ?></div>
           </div>
         </div>
       </div>
@@ -200,7 +241,7 @@ include_once 'includes/header.php';
         id="dueSearchInput"
         class="form-control form-control-sm"
         style="width: min(18rem, 100%);"
-        placeholder="Search customer, phone, invoice..."
+        placeholder="Search customer or phone..."
         oninput="filterDueRows()"
       >
     </div>
@@ -210,68 +251,54 @@ include_once 'includes/header.php';
           <thead>
             <tr>
               <th>Customer Name</th>
-              <th>Invoice & Date</th>
-              <th>Items</th>
-              <th class="text-end">Total Bill</th>
-              <th class="text-end">Paid</th>
-              <th class="text-end">Baki (Due)</th>
+              <th class="text-center">Pending Invoices</th>
+              <th>Last Updated</th>
+              <th class="text-end">Total Baki (Due)</th>
               <th class="text-end">Action</th>
             </tr>
           </thead>
           <tbody>
-            <?php if (!empty($due_sales)): ?>
-              <?php foreach ($due_sales as $ds): ?>
+            <?php if (!empty($due_customers)): ?>
+              <?php foreach ($due_customers as $customer): ?>
                 <?php
-                  $sid         = (int)$ds['id'];
-                  $grand_total = (int)round((float)$ds['grand_total']);
-                  $paid_amount = (int)round((float)$ds['paid_amount']);
-                  $due_amount  = (int)round((float)$ds['due_amount']);
-                  $search_blob = strtolower(implode(' ', [
-                      $ds['customer_name'],
-                      $ds['customer_phone'] ?? '',
-                      $ds['invoice_no'],
-                      $ds['items_summary'] ?? ''
-                  ]));
+                  $customer_name = (string)$customer['customer_name'];
+                  $customer_phone = (string)$customer['customer_phone'];
+                  $due_amount = (float)$customer['due_amount'];
+                  $search_blob = strtolower($customer_name . ' ' . $customer_phone);
+                  $ledger_url = 'due_ledger.php?' . ($customer_phone !== ''
+                      ? 'phone=' . rawurlencode($customer_phone)
+                      : 'name=' . rawurlencode($customer_name));
                 ?>
                 <tr class="due-row" data-search="<?= htmlspecialchars($search_blob, ENT_QUOTES); ?>">
                   <td>
-                    <div class="fw-bold"><?= htmlspecialchars($ds['customer_name']); ?></div>
-                    <?php if (!empty($ds['customer_phone'])): ?>
-                      <small class="text-muted"><i class="bi bi-telephone"></i> <?= htmlspecialchars($ds['customer_phone']); ?></small>
+                    <div class="fw-bold"><?= htmlspecialchars($customer_name, ENT_QUOTES, 'UTF-8'); ?></div>
+                    <?php if ($customer_phone !== ''): ?>
+                      <small class="text-muted"><i class="bi bi-telephone"></i> <?= htmlspecialchars($customer_phone, ENT_QUOTES, 'UTF-8'); ?></small>
                     <?php endif; ?>
                   </td>
-                  <td>
-                    <div class="fw-semibold text-primary"><?= htmlspecialchars($ds['invoice_no']); ?></div>
-                    <small class="text-muted"><?= date('d M Y, h:i A', strtotime($ds['created_at'])); ?></small>
-                  </td>
-                  <td class="small"><?= htmlspecialchars($ds['items_summary'] ?? ''); ?></td>
-                  <td class="text-end fw-semibold"><?= number_format($grand_total, 0); ?></td>
-                  <td class="text-end text-success"><?= number_format($paid_amount, 0); ?></td>
+                  <td class="text-center"><?= (int)$customer['pending_invoices']; ?></td>
+                  <td class="small text-muted"><?= date('d M Y, h:i A', strtotime((string)$customer['last_updated'])); ?></td>
                   <td class="text-end fw-bold text-danger fs-6"><?= number_format($due_amount, 0); ?></td>
                   <td class="text-end">
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-success"
-                      onclick="openCollectModal(<?= $sid; ?>, '<?= htmlspecialchars(addslashes($ds['customer_name']), ENT_QUOTES); ?>', '<?= htmlspecialchars($ds['invoice_no'], ENT_QUOTES); ?>', <?= $due_amount; ?>)"
-                    >
-                      <i class="bi bi-cash-coin"></i> Collect Due
-                    </button>
+                    <a class="btn btn-sm btn-outline-primary" href="<?= htmlspecialchars($ledger_url, ENT_QUOTES, 'UTF-8'); ?>">
+                      <i class="bi bi-journal-text"></i> View Khata
+                    </a>
                   </td>
                 </tr>
               <?php endforeach; ?>
               <tr id="dueEmptyRow" class="d-none">
-                <td colspan="7" class="text-center text-muted py-4">No matching due records found.</td>
+                <td colspan="5" class="text-center text-muted py-4">No matching due records found.</td>
               </tr>
             <?php else: ?>
               <tr>
-                <td colspan="7" class="text-center text-muted py-4">কোনো বাকি নেই! সব কাস্টমারের হিসাব পরিশোধিত।</td>
+                <td colspan="5" class="text-center text-muted py-4">কোনো বাকি নেই! সব কাস্টমারের হিসাব পরিশোধিত।</td>
               </tr>
             <?php endif; ?>
           </tbody>
-          <?php if (!empty($due_sales)): ?>
+          <?php if (!empty($due_customers)): ?>
             <tfoot class="fw-bold border-top-2">
               <tr>
-                <td colspan="5" class="text-end">Total Pending Baki:</td>
+                <td colspan="3" class="text-end">Total Pending Baki:</td>
                 <td class="text-end text-danger fs-5"><?= number_format($total_due_sum, 0); ?></td>
                 <td></td>
               </tr>
@@ -327,64 +354,7 @@ include_once 'includes/header.php';
   </div>
 </div>
 
-<!-- Collect Due Modal -->
-<div class="modal fade" id="collectDueModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog">
-    <div class="modal-content">
-      <form method="POST" action="due_management.php">
-        <input type="hidden" name="action" value="collect_due">
-        <input type="hidden" name="sale_id" id="modalSaleId" value="">
-
-        <div class="modal-header bg-success text-white">
-          <h5 class="modal-title"><i class="bi bi-cash-coin"></i> Collect Baki (Due)</h5>
-          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body">
-          <div class="mb-2">
-            <span class="text-muted small">Customer:</span>
-            <strong id="modalDueCustomer"></strong>
-          </div>
-          <div class="mb-3">
-            <span class="text-muted small">Invoice:</span>
-            <strong class="text-primary" id="modalDueInvoice"></strong>
-            <span class="ms-3 text-muted small">Remaining Due:</span>
-            <strong class="text-danger fs-5" id="modalRemainingDue">0</strong>
-          </div>
-
-          <div class="mb-3">
-            <label class="form-label fw-semibold">Collect Amount <span class="text-danger">*</span></label>
-            <input type="number" step="1" min="1" name="collect_amount" id="modalCollectInput" class="form-control form-control-lg fw-bold text-success" required>
-          </div>
-
-          <div class="mb-2">
-            <label class="form-label">Note (Optional)</label>
-            <input type="text" name="payment_note" class="form-control" placeholder="e.g. Cash / bKash / Partial payment">
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-          <button type="submit" class="btn btn-success fw-semibold">Confirm Payment</button>
-        </div>
-      </form>
-    </div>
-  </div>
-</div>
-
 <script>
-function openCollectModal(saleId, customerName, invoiceNo, dueAmount) {
-  document.getElementById('modalSaleId').value = saleId;
-  document.getElementById('modalDueCustomer').textContent = customerName;
-  document.getElementById('modalDueInvoice').textContent = invoiceNo;
-  document.getElementById('modalRemainingDue').textContent = dueAmount;
-
-  const inp = document.getElementById('modalCollectInput');
-  inp.max = dueAmount;
-  inp.value = dueAmount;
-
-  const modal = new bootstrap.Modal(document.getElementById('collectDueModal'));
-  modal.show();
-}
-
 function filterDueRows() {
   const q = document.getElementById('dueSearchInput').value.trim().toLowerCase();
   const rows = document.querySelectorAll('.due-row');

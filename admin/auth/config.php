@@ -194,9 +194,12 @@ function admin_request_tab_key(): ?string
 
     $tabs_by_script = [
         'index.php' => 'dashboard',
-        'sales_manage.php' => 'sales',
+        'cash_memo.php' => 'sales',
+        'cash_flow.php' => 'sales',
         'due_management.php' => 'baki_list',
+        'due_ledger.php' => 'baki_list',
         'sales_invoices.php' => 'sales-invoices',
+        'sale_returns.php' => 'sales-invoices',
         'process.php' => 'process',
         'sales.php' => 'orders',
         'order_details.php' => 'orders',

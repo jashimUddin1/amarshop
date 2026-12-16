@@ -1,278 +1,293 @@
 <?php
 require_once 'auth/config.php';
+require_once __DIR__ . '/../core/sales_admin.php';
 require_admin();
+ensure_sales_return_tables($pdo);
 
 $can_edit_invoices = admin_can_manage_role_permissions((string)($_SESSION['user_role'] ?? ''));
 $can_delete_invoices = admin_can_access_tab('delete-invoices');
 
 // Edit invoice details and reconcile tracked product stock atomically.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_sale') {
-    if (!$can_edit_invoices) {
-        http_response_code(403);
-        exit('Only the CEO or MD can edit invoices.');
+  if (!$can_edit_invoices) {
+    http_response_code(403);
+    exit('Only the CEO or MD can edit invoices.');
+  }
+
+  $submitted_csrf = $_POST['csrf_token'] ?? '';
+  if (!is_string($submitted_csrf) || !hash_equals(csrf_token(), $submitted_csrf)) {
+    http_response_code(400);
+    exit('Invalid request token.');
+  }
+
+  try {
+    $sale_id = (int)($_POST['sale_id'] ?? 0);
+    $item_ids = $_POST['item_id'] ?? [];
+    $quantities = $_POST['item_quantity'] ?? [];
+    $sell_prices = $_POST['item_sell_price'] ?? [];
+    $item_names = $_POST['item_name'] ?? [];
+    $item_codes = $_POST['item_code'] ?? [];
+    $discount_amount = max(0, (int)round((float)($_POST['discount_amount'] ?? 0)));
+    $customer_name = trim((string)($_POST['customer_name'] ?? ''));
+    $customer_phone = trim((string)($_POST['customer_phone'] ?? ''));
+    $note = trim((string)($_POST['note'] ?? ''));
+    $invoice_date = trim((string)($_POST['invoice_date'] ?? ''));
+    $date_parts = explode('-', $invoice_date);
+    if (count($date_parts) !== 3 || !checkdate((int)$date_parts[1], (int)$date_parts[2], (int)$date_parts[0])) {
+      throw new RuntimeException('Please select a valid invoice date.');
     }
 
-    $submitted_csrf = $_POST['csrf_token'] ?? '';
-    if (!is_string($submitted_csrf) || !hash_equals(csrf_token(), $submitted_csrf)) {
-        http_response_code(400);
-        exit('Invalid request token.');
+    if (
+      $sale_id <= 0 || !is_array($item_ids) || !is_array($quantities) ||
+      !is_array($sell_prices) || !is_array($item_names) || !is_array($item_codes)
+    ) {
+      throw new RuntimeException('Invalid invoice details.');
     }
 
-    try {
-        $sale_id = (int)($_POST['sale_id'] ?? 0);
-        $item_ids = $_POST['item_id'] ?? [];
-        $quantities = $_POST['item_quantity'] ?? [];
-        $sell_prices = $_POST['item_sell_price'] ?? [];
-        $item_names = $_POST['item_name'] ?? [];
-        $item_codes = $_POST['item_code'] ?? [];
-        $discount_amount = max(0, (int)round((float)($_POST['discount_amount'] ?? 0)));
-        $customer_name = trim((string)($_POST['customer_name'] ?? ''));
-        $customer_phone = trim((string)($_POST['customer_phone'] ?? ''));
-        $note = trim((string)($_POST['note'] ?? ''));
-        $invoice_date = trim((string)($_POST['invoice_date'] ?? ''));
-        $date_parts = explode('-', $invoice_date);
-        if (count($date_parts) !== 3 || !checkdate((int)$date_parts[1], (int)$date_parts[2], (int)$date_parts[0])) {
-            throw new RuntimeException('Please select a valid invoice date.');
-        }
+    $pdo->beginTransaction();
+    $sale_lock = $pdo->prepare('SELECT id, paid_amount, created_at FROM sales WHERE id = :id FOR UPDATE');
+    $sale_lock->execute([':id' => $sale_id]);
+    $sale = $sale_lock->fetch(PDO::FETCH_ASSOC);
+    if (!$sale) {
+      throw new RuntimeException('Invoice not found.');
+    }
+    $return_check = $pdo->prepare('SELECT COUNT(*) FROM sales_returns WHERE sale_id = :id');
+    $return_check->execute([':id' => $sale_id]);
+    if ((int)$return_check->fetchColumn() > 0) {
+      throw new RuntimeException('This invoice has sales returns. Edit the invoice after removing returns is not supported.');
+    }
+    $created_at = $invoice_date . ' ' . date('H:i:s', strtotime((string)$sale['created_at']));
 
-        if ($sale_id <= 0 || !is_array($item_ids) || !is_array($quantities) ||
-            !is_array($sell_prices) || !is_array($item_names) || !is_array($item_codes)) {
-            throw new RuntimeException('Invalid invoice details.');
-        }
+    $old_items_stmt = $pdo->prepare('SELECT * FROM sale_items WHERE sale_id = :sale_id ORDER BY id FOR UPDATE');
+    $old_items_stmt->execute([':sale_id' => $sale_id]);
+    $old_items = [];
+    $product_ids = [];
+    foreach ($old_items_stmt->fetchAll(PDO::FETCH_ASSOC) as $old_item) {
+      $old_items[(int)$old_item['id']] = $old_item;
+      if ((int)$old_item['product_id'] > 0) {
+        $product_ids[] = (int)$old_item['product_id'];
+      }
+    }
 
-        $pdo->beginTransaction();
-        $sale_lock = $pdo->prepare('SELECT id, paid_amount, created_at FROM sales WHERE id = :id FOR UPDATE');
-        $sale_lock->execute([':id' => $sale_id]);
-        $sale = $sale_lock->fetch(PDO::FETCH_ASSOC);
-        if (!$sale) {
-            throw new RuntimeException('Invoice not found.');
-        }
-        $created_at = $invoice_date . ' ' . date('H:i:s', strtotime((string)$sale['created_at']));
+    $locked_products = [];
+    $product_ids = array_values(array_unique($product_ids));
+    sort($product_ids, SORT_NUMERIC);
+    if ($product_ids) {
+      $product_placeholders = implode(',', array_fill(0, count($product_ids), '?'));
+      $product_lock = $pdo->prepare("SELECT id, stock FROM products WHERE id IN ({$product_placeholders}) ORDER BY id FOR UPDATE");
+      $product_lock->execute($product_ids);
+      foreach ($product_lock->fetchAll(PDO::FETCH_ASSOC) as $product) {
+        $locked_products[(int)$product['id']] = (int)$product['stock'];
+      }
 
-        $old_items_stmt = $pdo->prepare('SELECT * FROM sale_items WHERE sale_id = :sale_id ORDER BY id FOR UPDATE');
-        $old_items_stmt->execute([':sale_id' => $sale_id]);
-        $old_items = [];
-        $product_ids = [];
-        foreach ($old_items_stmt->fetchAll(PDO::FETCH_ASSOC) as $old_item) {
-            $old_items[(int)$old_item['id']] = $old_item;
-            if ((int)$old_item['product_id'] > 0) {
-                $product_ids[] = (int)$old_item['product_id'];
-            }
+      $restore_stock = $pdo->prepare('UPDATE products SET stock = stock + :quantity WHERE id = :id');
+      foreach ($old_items as $old_item) {
+        $product_id = (int)$old_item['product_id'];
+        if ($product_id > 0 && array_key_exists($product_id, $locked_products)) {
+          $restore_stock->execute([
+            ':quantity' => (int)$old_item['quantity'],
+            ':id' => $product_id,
+          ]);
+          $locked_products[$product_id] += (int)$old_item['quantity'];
         }
+      }
+    }
 
-        $locked_products = [];
-        $product_ids = array_values(array_unique($product_ids));
-        sort($product_ids, SORT_NUMERIC);
-        if ($product_ids) {
-            $product_placeholders = implode(',', array_fill(0, count($product_ids), '?'));
-            $product_lock = $pdo->prepare("SELECT id, stock FROM products WHERE id IN ({$product_placeholders}) ORDER BY id FOR UPDATE");
-            $product_lock->execute($product_ids);
-            foreach ($product_lock->fetchAll(PDO::FETCH_ASSOC) as $product) {
-                $locked_products[(int)$product['id']] = (int)$product['stock'];
-            }
+    $prepared_items = [];
+    $sub_total = 0;
+    $submitted_item_ids = [];
+    foreach ($item_ids as $index => $item_id_raw) {
+      $item_id = (int)$item_id_raw;
+      if ($item_id > 0) {
+        if (isset($submitted_item_ids[$item_id])) {
+          throw new RuntimeException('An invoice item was submitted more than once.');
+        }
+        $submitted_item_ids[$item_id] = true;
+      }
+      $quantity = (int)($quantities[$index] ?? 0);
+      $sell_price = (int)round((float)($sell_prices[$index] ?? -1));
+      if ($quantity <= 0 || $sell_price < 0) {
+        throw new RuntimeException('Each invoice item needs a positive quantity and a non-negative price.');
+      }
 
-            $restore_stock = $pdo->prepare('UPDATE products SET stock = stock + :quantity WHERE id = :id');
-            foreach ($old_items as $old_item) {
-                $product_id = (int)$old_item['product_id'];
-                if ($product_id > 0 && array_key_exists($product_id, $locked_products)) {
-                    $restore_stock->execute([
-                        ':quantity' => (int)$old_item['quantity'],
-                        ':id' => $product_id,
-                    ]);
-                    $locked_products[$product_id] += (int)$old_item['quantity'];
-                }
-            }
+      if ($item_id === 0) {
+        $product_name = trim((string)($item_names[$index] ?? ''));
+        $product_code = trim((string)($item_codes[$index] ?? '')) ?: 'CUSTOM';
+        $purchase_price = 0;
+        $product_id = 0;
+      } else {
+        if (!isset($old_items[$item_id])) {
+          throw new RuntimeException('An invoice item does not belong to this invoice.');
         }
+        $old_item = $old_items[$item_id];
+        $product_id = (int)$old_item['product_id'];
+        $product_name = (string)$old_item['product_name'];
+        $product_code = (string)$old_item['product_code'];
+        $purchase_price = (int)round((float)$old_item['purchase_price']);
+        if ($product_id > 0 && !array_key_exists($product_id, $locked_products)) {
+          $product_id = 0;
+        }
+      }
 
-        $prepared_items = [];
-        $sub_total = 0;
-        $submitted_item_ids = [];
-        foreach ($item_ids as $index => $item_id_raw) {
-            $item_id = (int)$item_id_raw;
-            if ($item_id > 0) {
-                if (isset($submitted_item_ids[$item_id])) {
-                    throw new RuntimeException('An invoice item was submitted more than once.');
-                }
-                $submitted_item_ids[$item_id] = true;
-            }
-            $quantity = (int)($quantities[$index] ?? 0);
-            $sell_price = (int)round((float)($sell_prices[$index] ?? -1));
-            if ($quantity <= 0 || $sell_price < 0) {
-                throw new RuntimeException('Each invoice item needs a positive quantity and a non-negative price.');
-            }
+      if ($product_name === '') {
+        throw new RuntimeException('Item name cannot be empty.');
+      }
+      $line_total = $sell_price * $quantity;
+      $sub_total += $line_total;
+      $prepared_items[] = [
+        'product_id' => $product_id,
+        'product_code' => $product_code,
+        'product_name' => $product_name,
+        'purchase_price' => $purchase_price,
+        'sell_price' => $sell_price,
+        'quantity' => $quantity,
+        'total_price' => $line_total,
+      ];
+    }
 
-            if ($item_id === 0) {
-                $product_name = trim((string)($item_names[$index] ?? ''));
-                $product_code = trim((string)($item_codes[$index] ?? '')) ?: 'CUSTOM';
-                $purchase_price = 0;
-                $product_id = 0;
-            } else {
-                if (!isset($old_items[$item_id])) {
-                    throw new RuntimeException('An invoice item does not belong to this invoice.');
-                }
-                $old_item = $old_items[$item_id];
-                $product_id = (int)$old_item['product_id'];
-                $product_name = (string)$old_item['product_name'];
-                $product_code = (string)$old_item['product_code'];
-                $purchase_price = (int)round((float)$old_item['purchase_price']);
-                if ($product_id > 0 && !array_key_exists($product_id, $locked_products)) {
-                    $product_id = 0;
-                }
-            }
+    if (!$prepared_items) {
+      throw new RuntimeException('An invoice must contain at least one item.');
+    }
+    if ($discount_amount > $sub_total) {
+      throw new RuntimeException('Discount cannot exceed the subtotal.');
+    }
+    $grand_total = $sub_total - $discount_amount;
+    $paid_amount = (int)round((float)$sale['paid_amount']);
+    if ($paid_amount > $grand_total) {
+      throw new RuntimeException('The edited total cannot be less than the amount already paid.');
+    }
+    $due_amount = $grand_total - $paid_amount;
+    if ($due_amount > 0 && ($customer_name === '' || strcasecmp($customer_name, 'Walk-in Customer') === 0)) {
+      throw new RuntimeException('A customer name is required when the edited invoice has a due balance.');
+    }
+    if ($customer_name === '') {
+      $customer_name = 'Walk-in Customer';
+    }
 
-            if ($product_name === '') {
-                throw new RuntimeException('Item name cannot be empty.');
-            }
-            $line_total = $sell_price * $quantity;
-            $sub_total += $line_total;
-            $prepared_items[] = [
-                'product_id' => $product_id,
-                'product_code' => $product_code,
-                'product_name' => $product_name,
-                'purchase_price' => $purchase_price,
-                'sell_price' => $sell_price,
-                'quantity' => $quantity,
-                'total_price' => $line_total,
-            ];
-        }
+    $deduct_stock = $pdo->prepare('UPDATE products SET stock = stock - :deduct_quantity, updated_at = :updated_at WHERE id = :id AND stock >= :available_quantity');
+    foreach ($prepared_items as $item) {
+      $product_id = (int)$item['product_id'];
+      if ($product_id <= 0) {
+        continue;
+      }
+      if ($item['quantity'] > $locked_products[$product_id]) {
+        throw new RuntimeException("Insufficient stock for '{$item['product_name']}'. Available: {$locked_products[$product_id]}, requested: {$item['quantity']}.");
+      }
+      $deduct_stock->execute([
+        ':deduct_quantity' => $item['quantity'],
+        ':updated_at' => date('Y-m-d H:i:s'),
+        ':id' => $product_id,
+        ':available_quantity' => $item['quantity'],
+      ]);
+      $locked_products[$product_id] -= $item['quantity'];
+    }
 
-        if (!$prepared_items) {
-            throw new RuntimeException('An invoice must contain at least one item.');
-        }
-        if ($discount_amount > $sub_total) {
-            throw new RuntimeException('Discount cannot exceed the subtotal.');
-        }
-        $grand_total = $sub_total - $discount_amount;
-        $paid_amount = (int)round((float)$sale['paid_amount']);
-        if ($paid_amount > $grand_total) {
-            throw new RuntimeException('The edited total cannot be less than the amount already paid.');
-        }
-        $due_amount = $grand_total - $paid_amount;
-        if ($due_amount > 0 && ($customer_name === '' || strcasecmp($customer_name, 'Walk-in Customer') === 0)) {
-            throw new RuntimeException('A customer name is required when the edited invoice has a due balance.');
-        }
-        if ($customer_name === '') {
-            $customer_name = 'Walk-in Customer';
-        }
-
-        $deduct_stock = $pdo->prepare('UPDATE products SET stock = stock - :deduct_quantity, updated_at = :updated_at WHERE id = :id AND stock >= :available_quantity');
-        foreach ($prepared_items as $item) {
-            $product_id = (int)$item['product_id'];
-            if ($product_id <= 0) {
-                continue;
-            }
-            if ($item['quantity'] > $locked_products[$product_id]) {
-                throw new RuntimeException("Insufficient stock for '{$item['product_name']}'. Available: {$locked_products[$product_id]}, requested: {$item['quantity']}.");
-            }
-            $deduct_stock->execute([
-                ':deduct_quantity' => $item['quantity'],
-                ':updated_at' => date('Y-m-d H:i:s'),
-                ':id' => $product_id,
-                ':available_quantity' => $item['quantity'],
-            ]);
-            $locked_products[$product_id] -= $item['quantity'];
-        }
-
-        $delete_items = $pdo->prepare('DELETE FROM sale_items WHERE sale_id = :sale_id');
-        $delete_items->execute([':sale_id' => $sale_id]);
-        $insert_item = $pdo->prepare('
+    $delete_items = $pdo->prepare('DELETE FROM sale_items WHERE sale_id = :sale_id');
+    $delete_items->execute([':sale_id' => $sale_id]);
+    $insert_item = $pdo->prepare('
             INSERT INTO sale_items (sale_id, product_id, product_code, product_name, purchase_price, sell_price, quantity, total_price)
             VALUES (:sale_id, :product_id, :product_code, :product_name, :purchase_price, :sell_price, :quantity, :total_price)
         ');
-        foreach ($prepared_items as $item) {
-            $insert_item->execute([
-                ':sale_id' => $sale_id,
-                ':product_id' => $item['product_id'],
-                ':product_code' => $item['product_code'],
-                ':product_name' => $item['product_name'],
-                ':purchase_price' => $item['purchase_price'],
-                ':sell_price' => $item['sell_price'],
-                ':quantity' => $item['quantity'],
-                ':total_price' => $item['total_price'],
-            ]);
-        }
+    foreach ($prepared_items as $item) {
+      $insert_item->execute([
+        ':sale_id' => $sale_id,
+        ':product_id' => $item['product_id'],
+        ':product_code' => $item['product_code'],
+        ':product_name' => $item['product_name'],
+        ':purchase_price' => $item['purchase_price'],
+        ':sell_price' => $item['sell_price'],
+        ':quantity' => $item['quantity'],
+        ':total_price' => $item['total_price'],
+      ]);
+    }
 
-        $update_sale = $pdo->prepare('
+    $update_sale = $pdo->prepare('
             UPDATE sales
             SET customer_name = :customer_name, customer_phone = :customer_phone,
                 sub_total = :sub_total, discount_amount = :discount_amount, created_at = :created_at,
                 grand_total = :grand_total, due_amount = :due_amount, note = :note
             WHERE id = :id
         ');
-        $update_sale->execute([
-            ':customer_name' => $customer_name,
-            ':customer_phone' => $customer_phone,
-            ':sub_total' => $sub_total,
-            ':discount_amount' => $discount_amount,
-            ':created_at' => $created_at,
-            ':grand_total' => $grand_total,
-            ':due_amount' => $due_amount,
-            ':note' => $note,
-            ':id' => $sale_id,
-        ]);
+    $update_sale->execute([
+      ':customer_name' => $customer_name,
+      ':customer_phone' => $customer_phone,
+      ':sub_total' => $sub_total,
+      ':discount_amount' => $discount_amount,
+      ':created_at' => $created_at,
+      ':grand_total' => $grand_total,
+      ':due_amount' => $due_amount,
+      ':note' => $note,
+      ':id' => $sale_id,
+    ]);
 
-        $pdo->commit();
-        $_SESSION['success'] = 'Invoice updated successfully.';
-        header('Location: sales_invoices.php');
-        exit;
-    } catch (Throwable $e) {
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-        $_SESSION['error'] = $e->getMessage();
-        header('Location: sales_invoices.php');
-        exit;
+    $pdo->commit();
+    $_SESSION['success'] = 'Invoice updated successfully.';
+    header('Location: sales_invoices.php');
+    exit;
+  } catch (Throwable $e) {
+    if ($pdo->inTransaction()) {
+      $pdo->rollBack();
     }
+    $_SESSION['error'] = $e->getMessage();
+    header('Location: sales_invoices.php');
+    exit;
+  }
 }
 
 // Handle Cancel/Delete Sale (Restores Stock)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete_sale') {
-    if (!$can_delete_invoices) {
-        http_response_code(403);
-        exit('You do not have permission to delete invoices.');
+  if (!$can_delete_invoices) {
+    http_response_code(403);
+    exit('You do not have permission to delete invoices.');
+  }
+
+  $submitted_csrf = $_POST['csrf_token'] ?? '';
+  if (!is_string($submitted_csrf) || !hash_equals(csrf_token(), $submitted_csrf)) {
+    http_response_code(400);
+    exit('Invalid request token.');
+  }
+
+  try {
+    $sale_id = (int)($_POST['sale_id'] ?? 0);
+    if ($sale_id <= 0) {
+      throw new RuntimeException("Invalid sale ID.");
     }
 
-    $submitted_csrf = $_POST['csrf_token'] ?? '';
-    if (!is_string($submitted_csrf) || !hash_equals(csrf_token(), $submitted_csrf)) {
-        http_response_code(400);
-        exit('Invalid request token.');
+    $pdo->beginTransaction();
+
+    $return_check = $pdo->prepare('SELECT COUNT(*) FROM sales_returns WHERE sale_id = :id');
+    $return_check->execute([':id' => $sale_id]);
+    if ((int)$return_check->fetchColumn() > 0) {
+      throw new RuntimeException('This invoice cannot be deleted because it has sales returns.');
     }
 
-    try {
-        $sale_id = (int)($_POST['sale_id'] ?? 0);
-        if ($sale_id <= 0) {
-            throw new RuntimeException("Invalid sale ID.");
-        }
+    $items_stmt = $pdo->prepare("SELECT product_id, quantity FROM sale_items WHERE sale_id = :sale_id");
+    $items_stmt->execute(['sale_id' => $sale_id]);
+    $sale_items = $items_stmt->fetchAll(PDO::FETCH_ASSOC);
 
-        $pdo->beginTransaction();
-
-        $items_stmt = $pdo->prepare("SELECT product_id, quantity FROM sale_items WHERE sale_id = :sale_id");
-        $items_stmt->execute(['sale_id' => $sale_id]);
-        $sale_items = $items_stmt->fetchAll(PDO::FETCH_ASSOC);
-
-        $restore_stmt = $pdo->prepare("UPDATE products SET stock = stock + :qty WHERE id = :id");
-        foreach ($sale_items as $si) {
-            $restore_stmt->execute([
-                'qty' => (int)$si['quantity'],
-                'id'  => (int)$si['product_id'],
-            ]);
-        }
-
-        $del_stmt = $pdo->prepare("DELETE FROM sales WHERE id = :id");
-        $del_stmt->execute(['id' => $sale_id]);
-
-        $pdo->commit();
-        $_SESSION['success'] = "Invoice deleted and product stock restored successfully.";
-        header("Location: sales_invoices.php");
-        exit;
-    } catch (Throwable $e) {
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-        $_SESSION['error'] = $e->getMessage();
-        header("Location: sales_invoices.php");
-        exit;
+    $restore_stmt = $pdo->prepare("UPDATE products SET stock = stock + :qty WHERE id = :id");
+    foreach ($sale_items as $si) {
+      $restore_stmt->execute([
+        'qty' => (int)$si['quantity'],
+        'id'  => (int)$si['product_id'],
+      ]);
     }
+
+    $del_stmt = $pdo->prepare("DELETE FROM sales WHERE id = :id");
+    $del_stmt->execute(['id' => $sale_id]);
+
+    $pdo->commit();
+    $_SESSION['success'] = "Invoice deleted and product stock restored successfully.";
+    header("Location: sales_invoices.php");
+    exit;
+  } catch (Throwable $e) {
+    if ($pdo->inTransaction()) {
+      $pdo->rollBack();
+    }
+    $_SESSION['error'] = $e->getMessage();
+    header("Location: sales_invoices.php");
+    exit;
+  }
 }
 
 $page_title = "Sales Invoices";
@@ -283,8 +298,8 @@ $filter_date = trim($_GET['date'] ?? '');
 $where_sql = "";
 $params = [];
 if ($filter_date !== '') {
-    $where_sql = "WHERE DATE(s.created_at) = :filter_date";
-    $params['filter_date'] = $filter_date;
+  $where_sql = "WHERE DATE(s.created_at) = :filter_date";
+  $params['filter_date'] = $filter_date;
 }
 
 $sales_stmt = $pdo->prepare("
@@ -292,25 +307,26 @@ $sales_stmt = $pdo->prepare("
         s.*,
         COALESCE(SUM(si.quantity), 0) AS total_qty,
         COALESCE(SUM(CASE WHEN si.product_id > 0 THEN (si.sell_price - si.purchase_price) * si.quantity ELSE 0 END), 0) - s.discount_amount AS net_profit,
-        GROUP_CONCAT(CONCAT(si.product_name, ' (', si.quantity, ')') SEPARATOR ', ') AS items_summary
+        GROUP_CONCAT(CONCAT(si.product_name, ' (', si.quantity, ')') SEPARATOR ', ') AS items_summary,
+        COALESCE((SELECT SUM(sr.total_amount) FROM sales_returns sr WHERE sr.sale_id = s.id), 0) AS returned_amount
     FROM sales s
     LEFT JOIN sale_items si ON si.sale_id = s.id
     {$where_sql}
     GROUP BY s.id
-    ORDER BY s.id DESC
+    ORDER BY s.created_at DESC, s.id DESC
 ");
 $sales_stmt->execute($params);
 $sales_list = $sales_stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $sale_items_map = [];
 if (!empty($sales_list)) {
-    $sale_ids = array_column($sales_list, 'id');
-    $placeholders = implode(',', array_fill(0, count($sale_ids), '?'));
-    $items_q = $pdo->prepare("SELECT * FROM sale_items WHERE sale_id IN ({$placeholders}) ORDER BY id ASC");
-    $items_q->execute($sale_ids);
-    foreach ($items_q->fetchAll(PDO::FETCH_ASSOC) as $item) {
-        $sale_items_map[(int)$item['sale_id']][] = $item;
-    }
+  $sale_ids = array_column($sales_list, 'id');
+  $placeholders = implode(',', array_fill(0, count($sale_ids), '?'));
+  $items_q = $pdo->prepare("SELECT * FROM sale_items WHERE sale_id IN ({$placeholders}) ORDER BY id ASC");
+  $items_q->execute($sale_ids);
+  foreach ($items_q->fetchAll(PDO::FETCH_ASSOC) as $item) {
+    $sale_items_map[(int)$item['sale_id']][] = $item;
+  }
 }
 
 $total_qty_sum = 0;
@@ -321,84 +337,131 @@ $total_profit_sum = 0;
 $invoice_csrf_token = csrf_token();
 
 foreach ($sales_list as $s) {
-    $total_qty_sum    += (int)$s['total_qty'];
-    $total_sales_sum  += (int)round((float)$s['grand_total']);
-    $total_paid_sum   += (int)round((float)$s['paid_amount']);
-    $total_due_sum    += (int)round((float)$s['due_amount']);
-    $total_profit_sum += (int)round((float)$s['net_profit']);
+  $total_qty_sum    += (int)$s['total_qty'];
+  $total_sales_sum  += (int)round((float)$s['grand_total']);
+  $total_paid_sum   += (int)round((float)$s['paid_amount']);
+  $total_due_sum    += (int)round((float)$s['due_amount']);
+  $total_profit_sum += (int)round((float)$s['net_profit']);
 }
 
 include_once 'includes/header.php';
 ?>
 
 <style>
-.invoices-page-scroll-container {
-  height: calc(100vh - 75px);
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding-bottom: 80px;
-}
-@media print {
-  body * {
-    visibility: hidden;
+  .invoices-page-scroll-container {
+    height: calc(100vh - 75px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-bottom: 80px;
   }
-  #printableInvoiceArea, #printableInvoiceArea * {
-    visibility: visible;
+
+  .invoice-table:not(.show-date-column) [data-column="date"],
+  .invoice-table:not(.show-time-column) [data-column="time"],
+  .invoice-table:not(.show-profit-column) [data-column="profit"] {
+    display: none;
   }
-  #printableInvoiceArea {
-    position: fixed;
-    left: 0;
-    top: 0;
-    width: 100%;
-    background: #fff !important;
-    color: #000 !important;
-    padding: 20px;
+
+  .invoice-items-full {
+    max-height: 8rem;
+    min-width: 12rem;
+    overflow-y: auto;
   }
-  .no-print {
-    display: none !important;
+
+  #editInvoiceForm {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
   }
-}
+
+  #editInvoiceForm .modal-body {
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  @media print {
+    body * {
+      visibility: hidden;
+    }
+
+    #printableInvoiceArea,
+    #printableInvoiceArea * {
+      visibility: visible;
+    }
+
+    #printableInvoiceArea {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 100%;
+      background: #fff !important;
+      color: #000 !important;
+      padding: 20px;
+    }
+
+    .no-print {
+      display: none !important;
+    }
+  }
 </style>
 
 <div class="invoices-page-scroll-container px-2">
   <div class="my-3">
-    <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-3">
-      <a href="sales_manage.php" class="btn btn-success">
-        <i class="bi bi-cart-plus"></i> New Sale
-      </a>
-      <h2 class="h3 mb-0 text-center flex-grow-1">Cash Memo Invoices</h2>
-      <a href="due_management.php" class="btn btn-danger">
-        <i class="bi bi-journal-text"></i> Baki List
-        <?php if ($pending_due_customer_count > 0): ?><span class="badge admin-count-badge ms-1" data-count-tab="baki_list"><?= $pending_due_customer_count; ?></span><?php endif; ?>
-      </a>
-    </div>
 
     <!-- Filter & Search Bar -->
     <div class="card border-0 shadow-sm mb-3">
       <div class="card-body py-3">
         <div class="row g-2 align-items-center">
-          <div class="col-md-4">
-            <input
-              type="search"
-              id="invoiceSearchInput"
-              class="form-control"
-              placeholder="Search invoice, customer, phone, item..."
-              oninput="filterInvoiceRows()"
-            >
+          <div class="col-12 col-lg-6">
+            <div class="row g-2">
+              <div class="col-12 col-md-8">
+                <input
+                  type="search"
+                  id="invoiceSearchInput"
+                  class="form-control"
+                  placeholder="Search invoice, customer, phone, item..."
+                  oninput="filterInvoiceRows()">
+              </div>
+              <div class="col-12 col-md-4">
+                <form method="GET" action="sales_invoices.php">
+                  <input type="date" name="date" class="form-control" value="<?= htmlspecialchars($filter_date, ENT_QUOTES, 'UTF-8'); ?>" aria-label="Filter invoices by date" onchange="this.form.submit()">
+                </form>
+              </div>
+            </div>
           </div>
-          <div class="col-md-5">
-            <form method="GET" action="sales_invoices.php" class="d-flex gap-2">
-              <input type="date" name="date" class="form-control" value="<?= htmlspecialchars($filter_date); ?>">
-              <button type="submit" class="btn btn-outline-primary">Filter</button>
-              <?php if ($filter_date !== ''): ?>
-                <a href="sales_invoices.php" class="btn btn-outline-secondary">Reset</a>
-              <?php endif; ?>
-            </form>
+          <div class="col-12 col-lg-6">
+            <div class="d-flex justify-content-lg-end align-items-center gap-2">
+              <span class="badge bg-primary fs-6">Invoices: <span id="invoiceCount"><?= count($sales_list); ?></span></span>
+                <div class="dropdown" data-bs-auto-close="outside">
+                  <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="dropdown" aria-expanded="false">
+                    <i class="bi bi-layout-three-columns me-1"></i> Columns
+                  </button>
+                  <ul class="dropdown-menu dropdown-menu-end">
+                    <li>
+                      <label class="dropdown-item d-flex align-items-center gap-2" for="invoiceColumnDate">
+                        <input class="form-check-input m-0 invoice-column-toggle" type="checkbox" id="invoiceColumnDate" data-invoice-column-toggle="date">
+                        Date
+                      </label>
+                    </li>
+                    <li>
+                      <label class="dropdown-item d-flex align-items-center gap-2" for="invoiceColumnTime">
+                        <input class="form-check-input m-0 invoice-column-toggle" type="checkbox" id="invoiceColumnTime" data-invoice-column-toggle="time">
+                        Time
+                      </label>
+                    </li>
+                    <li>
+                      <label class="dropdown-item d-flex align-items-center gap-2" for="invoiceColumnProfit">
+                        <input class="form-check-input m-0 invoice-column-toggle" type="checkbox" id="invoiceColumnProfit" data-invoice-column-toggle="profit">
+                        <i class="bi bi-cash-stack"></i> Profit
+                      </label>
+                    </li>
+                  </ul>
+                </div>
+            </div>
           </div>
-          <div class="col-md-3 text-md-end">
-            <span class="badge bg-primary fs-6">Invoices: <?= count($sales_list); ?></span>
-          </div>
+
         </div>
+
       </div>
     </div>
   </div>
@@ -406,14 +469,16 @@ include_once 'includes/header.php';
   <!-- Alerts -->
   <?php if (isset($_SESSION['success'])): ?>
     <div class="alert alert-success alert-dismissible fade show" role="alert">
-      <?= htmlspecialchars($_SESSION['success']); unset($_SESSION['success']); ?>
+      <?= htmlspecialchars($_SESSION['success']);
+      unset($_SESSION['success']); ?>
       <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
     </div>
   <?php endif; ?>
 
   <?php if (isset($_SESSION['error'])): ?>
     <div class="alert alert-danger alert-dismissible fade show" role="alert">
-      <?= htmlspecialchars($_SESSION['error']); unset($_SESSION['error']); ?>
+      <?= htmlspecialchars($_SESSION['error']);
+      unset($_SESSION['error']); ?>
       <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
     </div>
   <?php endif; ?>
@@ -422,132 +487,155 @@ include_once 'includes/header.php';
   <div class="card border-0 shadow-sm">
     <div class="card-body p-0">
       <div class="table-responsive">
-        <table class="table table-hover align-middle mb-0">
+        <table class="table table-hover align-middle mb-0 invoice-table" id="invoiceTable">
           <thead class="table-success">
             <tr>
-              <th>Invoice No</th>
-              <th>Date & Time</th>
+              <th>In. No</th>
+              <th data-column="date">Date</th>
+              <th data-column="time">Time</th>
               <th>Customer</th>
-              <th>Sold Items</th>
-              <th class="text-center">Qty</th>
+              <th class="text-center">Items</th>
               <th class="text-end">Total</th>
               <th class="text-end">Paid</th>
               <th class="text-end">Due</th>
-              <th class="text-end">Profit</th>
-              <th class="text-end">Actions</th>
+              <th class="text-end" data-column="profit">Profit</th>
+              <th class="text-end">Action</th>
             </tr>
           </thead>
           <tbody>
             <?php if (!empty($sales_list)): ?>
               <?php foreach ($sales_list as $sale): ?>
                 <?php
-                  $sid         = (int)$sale['id'];
-                  $gt          = (int)round((float)$sale['grand_total']);
-                  $paid        = (int)round((float)$sale['paid_amount']);
-                  $due         = (int)round((float)$sale['due_amount']);
-                  $profit      = (int)round((float)$sale['net_profit']);
-                  $search_data = strtolower(implode(' ', [
-                      $sale['invoice_no'],
-                      $sale['customer_name'],
-                      $sale['customer_phone'] ?? '',
-                      $sale['items_summary'] ?? '',
-                      $sale['note'] ?? ''
-                  ]));
-                  $invoice_payload = htmlspecialchars(json_encode([
-                      'id'              => $sid,
-                      'invoice_no'      => $sale['invoice_no'],
-                      'date'            => date('d M Y, h:i A', strtotime($sale['created_at'])),
-                      'invoice_date'    => date('Y-m-d', strtotime($sale['created_at'])),
-                      'customer_name'   => $sale['customer_name'],
-                      'customer_phone'  => $sale['customer_phone'] ?? '',
-                      'note'            => $sale['note'] ?? '',
-                      'sub_total'       => number_format((int)round((float)$sale['sub_total']), 0),
-                      'discount_amount' => number_format((int)round((float)$sale['discount_amount']), 0),
-                      'grand_total'     => number_format($gt, 0),
-                      'paid_amount'     => number_format($paid, 0),
-                      'due_amount'      => number_format($due, 0),
-                      'items'           => array_map(static function (array $item): array {
-                          return [
-                              'id' => (int)$item['id'],
-                              'product_id' => (int)$item['product_id'],
-                              'product_code' => (string)$item['product_code'],
-                              'product_name' => (string)$item['product_name'],
-                              'purchase_price' => (int)round((float)$item['purchase_price']),
-                              'sell_price' => (int)round((float)$item['sell_price']),
-                              'quantity' => (int)$item['quantity'],
-                              'total_price' => (int)round((float)$item['total_price']),
-                          ];
-                      }, $sale_items_map[$sid] ?? []),
-                  ]), ENT_QUOTES, 'UTF-8');
+                $sid         = (int)$sale['id'];
+                $gt          = (int)round((float)$sale['grand_total']);
+                $paid        = (int)round((float)$sale['paid_amount']);
+                $due         = (int)round((float)$sale['due_amount']);
+                $profit      = (int)round((float)$sale['net_profit']);
+                $invoice_items = $sale_items_map[$sid] ?? [];
+                $search_data = strtolower(implode(' ', [
+                  $sale['invoice_no'],
+                  $sale['customer_name'],
+                  $sale['customer_phone'] ?? '',
+                  $sale['items_summary'] ?? '',
+                  $sale['note'] ?? ''
+                ]));
+                $invoice_items_payload = htmlspecialchars(json_encode(array_map(static function (array $item): array {
+                  return ['name' => (string)$item['product_name'], 'quantity' => (int)$item['quantity']];
+                }, $invoice_items)), ENT_QUOTES, 'UTF-8');
+                $invoice_payload = htmlspecialchars(json_encode([
+                  'id'              => $sid,
+                  'invoice_no'      => $sale['invoice_no'],
+                  'date'            => date('d M Y, h:i A', strtotime($sale['created_at'])),
+                  'invoice_date'    => date('Y-m-d', strtotime($sale['created_at'])),
+                  'customer_name'   => $sale['customer_name'],
+                  'customer_phone'  => $sale['customer_phone'] ?? '',
+                  'note'            => $sale['note'] ?? '',
+                  'sub_total'       => number_format((int)round((float)$sale['sub_total']), 0),
+                  'discount_amount' => number_format((int)round((float)$sale['discount_amount']), 0),
+                  'grand_total'     => number_format($gt, 0),
+                  'paid_amount'     => number_format($paid, 0),
+                  'due_amount'      => number_format($due, 0),
+                  'items'           => array_map(static function (array $item): array {
+                    return [
+                      'id' => (int)$item['id'],
+                      'product_id' => (int)$item['product_id'],
+                      'product_code' => (string)$item['product_code'],
+                      'product_name' => (string)$item['product_name'],
+                      'purchase_price' => (int)round((float)$item['purchase_price']),
+                      'sell_price' => (int)round((float)$item['sell_price']),
+                      'quantity' => (int)$item['quantity'],
+                      'total_price' => (int)round((float)$item['total_price']),
+                    ];
+                  }, $sale_items_map[$sid] ?? []),
+                ]), ENT_QUOTES, 'UTF-8');
                 ?>
                 <tr class="invoice-row" data-search="<?= htmlspecialchars($search_data, ENT_QUOTES); ?>">
                   <td class="fw-semibold text-primary"><?= htmlspecialchars($sale['invoice_no']); ?></td>
-                  <td class="small"><?= date('d M Y, h:i A', strtotime($sale['created_at'])); ?></td>
+                  <td class="small text-nowrap" data-column="date"><?= date('d M Y', strtotime($sale['created_at'])); ?></td>
+                  <td class="small text-nowrap" data-column="time"><?= date('h:i A', strtotime($sale['created_at'])); ?></td>
                   <td>
                     <div class="fw-semibold"><?= htmlspecialchars($sale['customer_name']); ?></div>
                     <?php if (!empty($sale['customer_phone'])): ?>
                       <small class="text-muted"><?= htmlspecialchars($sale['customer_phone']); ?></small>
                     <?php endif; ?>
                   </td>
-                  <td class="small"><?= htmlspecialchars($sale['items_summary'] ?? ''); ?></td>
-                  <td class="text-center fw-semibold"><?= (int)$sale['total_qty']; ?></td>
+                  <td class="text-center">
+                    <?php if (!empty($invoice_items)): ?>
+                      <button type="button" class="btn btn-sm p-0" onclick="openInvoiceItemsModal(this)" data-items="<?= $invoice_items_payload; ?>" aria-label="Show items for invoice <?= htmlspecialchars($sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" title="Show invoice items">
+                        <span class="badge bg-secondary">
+                          <?= (int)$sale['total_qty']; ?>
+                        </span>
+                      </button>
+                    <?php else: ?>
+                      <span class="badge bg-secondary"><?= (int)$sale['total_qty']; ?></span>
+                    <?php endif; ?>
+                  </td>
                   <td class="text-end fw-bold"><?= number_format($gt, 0); ?></td>
                   <td class="text-end text-success fw-semibold"><?= number_format($paid, 0); ?></td>
                   <td class="text-end fw-bold <?= $due > 0 ? 'text-danger' : 'text-muted'; ?>">
                     <?= number_format($due, 0); ?>
                   </td>
-                  <td class="text-end fw-semibold"><?= number_format($profit, 0); ?></td>
+                  <td class="text-end fw-semibold" data-column="profit"><?= number_format($profit, 0); ?></td>
                   <td class="text-end text-nowrap">
                     <button
                       type="button"
                       class="btn btn-sm btn-outline-info me-1"
                       data-invoice="<?= $invoice_payload; ?>"
                       onclick="openInvoiceModal(this)"
-                      title="View & Print Invoice"
-                    >
+                      title="View & Print Invoice">
                       <i class="bi bi-printer"></i> View
                     </button>
-                    <?php if ($can_edit_invoices): ?>
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-outline-primary me-1"
-                        data-invoice="<?= $invoice_payload; ?>"
-                        onclick="openEditInvoiceModal(this)"
-                        title="Edit Invoice"
-                      >
-                        <i class="bi bi-pencil"></i> Edit
+                    <div class="dropdown d-inline-block" data-bs-auto-close="outside">
+                      <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown" aria-expanded="false" aria-label="More actions for invoice <?= htmlspecialchars($sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" title="More actions">
+                        <i class="bi bi-three-dots-vertical"></i>
                       </button>
-                    <?php endif; ?>
-                    <?php if ($can_delete_invoices): ?>
-                      <form method="POST" action="sales_invoices.php" class="d-inline" onsubmit="return confirm('Delete this invoice? Sold stock will be added back to products.');">
-                        <input type="hidden" name="action" value="delete_sale">
-                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($invoice_csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
-                        <input type="hidden" name="sale_id" value="<?= $sid; ?>">
-                        <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete & Restore Stock">
-                          <i class="bi bi-trash"></i>
-                        </button>
-                      </form>
-                    <?php endif; ?>
+                      <ul class="dropdown-menu dropdown-menu-end">
+                        <li>
+                          <a class="dropdown-item" href="sale_returns.php?sale_id=<?= $sid; ?>">
+                            <i class="bi bi-arrow-counterclockwise me-2"></i>Return
+                          </a>
+                        </li>
+                        <?php if ($can_edit_invoices): ?>
+                          <li>
+                            <button type="button" class="dropdown-item" data-invoice="<?= $invoice_payload; ?>" onclick="openEditInvoiceModal(this)">
+                              <i class="bi bi-pencil me-2"></i>Edit
+                            </button>
+                          </li>
+                        <?php endif; ?>
+                        <?php if ($can_delete_invoices): ?>
+                          <li>
+                            <form method="POST" action="sales_invoices.php" onsubmit="return confirm('Delete this invoice? Sold stock will be added back to products.');">
+                              <input type="hidden" name="action" value="delete_sale">
+                              <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($invoice_csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
+                              <input type="hidden" name="sale_id" value="<?= $sid; ?>">
+                              <button type="submit" class="dropdown-item text-danger">
+                                <i class="bi bi-trash me-2"></i>Delete
+                              </button>
+                            </form>
+                          </li>
+                        <?php endif; ?>
+                      </ul>
+                    </div>
                   </td>
                 </tr>
               <?php endforeach; ?>
               <tr id="invoiceEmptyRow" class="d-none">
-                <td colspan="10" class="text-center text-muted py-4">No matching invoices found.</td>
+                <td colspan="10" class="text-center text-muted py-4 invoice-empty-message">No matching invoices found.</td>
               </tr>
             <?php else: ?>
               <tr>
-                <td colspan="10" class="text-center text-muted py-4">No sales invoices found.</td>
+                <td colspan="10" class="text-center text-muted py-4 invoice-empty-message">No sales invoices found.</td>
               </tr>
             <?php endif; ?>
           </tbody>
           <tfoot class="fw-bold border-top-2">
             <tr>
-              <td colspan="4" class="text-end">Total:</td>
+              <td class="invoice-total-label text-end" colspan="4">Total:</td>
               <td class="text-center text-primary"><?= number_format($total_qty_sum); ?></td>
               <td class="text-end"><?= number_format($total_sales_sum, 0); ?></td>
               <td class="text-end text-success"><?= number_format($total_paid_sum, 0); ?></td>
               <td class="text-end text-danger"><?= number_format($total_due_sum, 0); ?></td>
-              <td class="text-end"><?= number_format($total_profit_sum, 0); ?></td>
+              <td class="text-end" data-column="profit"><?= number_format($total_profit_sum, 0); ?></td>
               <td></td>
             </tr>
           </tfoot>
@@ -559,7 +647,7 @@ include_once 'includes/header.php';
 
 <!-- Invoice View & Print Modal -->
 <div class="modal fade" id="invoiceModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog modal-lg">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header no-print">
         <h5 class="modal-title">Invoice Details</h5>
@@ -640,122 +728,210 @@ include_once 'includes/header.php';
   </div>
 </div>
 
-<?php if ($can_edit_invoices): ?>
-<div class="modal fade" id="editInvoiceModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-sm-down">
+<div class="modal fade" id="invoiceItemsModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-scrollable">
     <div class="modal-content">
-      <form method="POST" action="sales_invoices.php" id="editInvoiceForm" onsubmit="return validateInvoiceEdit()">
-        <input type="hidden" name="action" value="edit_sale">
-        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($invoice_csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
-        <input type="hidden" name="sale_id" id="editSaleId" value="">
-        <div class="modal-header bg-primary text-white">
-          <h5 class="modal-title">Edit Cash Memo <span id="editInvoiceNumber"></span></h5>
-          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
-        </div>
-        <div class="modal-body" style="overflow-y: auto;">
-          <div class="row g-3 mb-3">
-            <div class="col-md-4">
-              <label class="form-label">Customer Name</label>
-              <input type="text" name="customer_name" id="editCustomerName" class="form-control" maxlength="150" required>
-            </div>
-            <div class="col-md-4">
-              <label class="form-label">Customer Phone</label>
-              <input type="text" name="customer_phone" id="editCustomerPhone" class="form-control" maxlength="30">
-            </div>
-            <div class="col-md-4">
-              <label class="form-label">Note</label>
-              <input type="text" name="note" id="editInvoiceNote" class="form-control">
-            </div>
-          </div>
-          <div class="d-flex justify-content-between align-items-center mb-2">
-            <strong>Invoice items</strong>
-            <button type="button" class="btn btn-sm btn-outline-primary" onclick="addInvoiceEditItem(null, true)">
-              <i class="bi bi-plus-circle"></i> Add custom item
-            </button>
-          </div>
-          <div class="table-responsive">
-            <table class="table table-bordered align-middle">
-              <thead class="table-light">
-                <tr>
-                  <th style="width: 14%;">Code</th>
-                  <th>Item</th>
-                  <th style="width: 12%;" class="text-center">Qty</th>
-                  <th style="width: 16%;" class="text-end">Price</th>
-                  <th style="width: 16%;" class="text-end">Total</th>
-                  <th style="width: 5%;"></th>
-                </tr>
-              </thead>
-              <tbody id="editInvoiceItems"></tbody>
-            </table>
-          </div>
-          <div class="row justify-content-end">
-            <div class="col-md-5 col-lg-4">
-              <div class="mb-2">
-                <label class="form-label">Discount</label>
-                <input type="number" step="1" min="0" name="discount_amount" id="editDiscountAmount" class="form-control text-end" oninput="recalculateInvoiceEdit()">
-              </div>
-              <dl class="row mb-0">
-                <dt class="col-7 text-end">Subtotal</dt><dd class="col-5 text-end" id="editSubtotal">0</dd>
-                <dt class="col-7 text-end">Paid (unchanged)</dt><dd class="col-5 text-end text-success" id="editPaidAmount">0</dd>
-                <dt class="col-7 text-end">New total</dt><dd class="col-5 text-end fw-bold" id="editGrandTotal">0</dd>
-                <dt class="col-7 text-end text-danger">New due</dt><dd class="col-5 text-end fw-bold text-danger" id="editDueAmount">0</dd>
-              </dl>
-              <div class="form-text text-end">Previously collected payments are preserved. The edited total cannot be below the amount already paid.</div>
-            </div>
-          </div>
-        </div>
-        <div class="modal-footer">
-          <div class="me-auto">
-            <label class="form-label mb-1" for="editInvoiceDate">Invoice Date</label>
-            <input type="date" name="invoice_date" id="editInvoiceDate" class="form-control" required>
-          </div>
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-          <button type="submit" class="btn btn-primary"><i class="bi bi-check2-circle"></i> Save Invoice</button>
-        </div>
-      </form>
+      <div class="modal-header">
+        <h2 class="modal-title h5">Invoice Items</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <ul class="list-group list-group-flush" id="invoiceItemsList"></ul>
+      </div>
     </div>
   </div>
 </div>
+
+<?php if ($can_edit_invoices): ?>
+  <div class="modal fade" id="editInvoiceModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-sm-down">
+      <div class="modal-content">
+        <form method="POST" action="sales_invoices.php" id="editInvoiceForm" onsubmit="return validateInvoiceEdit()">
+          <input type="hidden" name="action" value="edit_sale">
+          <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($invoice_csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
+          <input type="hidden" name="sale_id" id="editSaleId" value="">
+          <div class="modal-header bg-primary text-white">
+            <h5 class="modal-title">Edit Cash Memo <span id="editInvoiceNumber"></span></h5>
+            <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+          </div>
+          <div class="modal-body">
+            <div class="row g-3 mb-3">
+              <div class="col-md-4">
+                <label class="form-label">Customer Name</label>
+                <input type="text" name="customer_name" id="editCustomerName" class="form-control" maxlength="150" required>
+              </div>
+              <div class="col-md-4">
+                <label class="form-label">Customer Phone</label>
+                <input type="text" name="customer_phone" id="editCustomerPhone" class="form-control" maxlength="30">
+              </div>
+              <div class="col-md-4">
+                <label class="form-label">Note</label>
+                <input type="text" name="note" id="editInvoiceNote" class="form-control">
+              </div>
+            </div>
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <strong>Invoice items</strong>
+              <button type="button" class="btn btn-sm btn-outline-primary" onclick="addInvoiceEditItem(null, true)">
+                <i class="bi bi-plus-circle"></i> Add custom item
+              </button>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-bordered align-middle">
+                <thead class="table-light">
+                  <tr>
+                    <th style="width: 14%;">Code</th>
+                    <th>Item</th>
+                    <th style="width: 12%;" class="text-center">Qty</th>
+                    <th style="width: 16%;" class="text-end">Price</th>
+                    <th style="width: 16%;" class="text-end">Total</th>
+                    <th style="width: 5%;"></th>
+                  </tr>
+                </thead>
+                <tbody id="editInvoiceItems"></tbody>
+              </table>
+            </div>
+            <div class="row justify-content-end">
+              <div class="col-md-5 col-lg-4">
+                <div class="mb-2">
+                  <label class="form-label">Discount</label>
+                  <input type="number" step="1" min="0" name="discount_amount" id="editDiscountAmount" class="form-control text-end" oninput="recalculateInvoiceEdit()">
+                </div>
+                <dl class="row mb-0">
+                  <dt class="col-7 text-end">Subtotal</dt>
+                  <dd class="col-5 text-end" id="editSubtotal">0</dd>
+                  <dt class="col-7 text-end">Paid (unchanged)</dt>
+                  <dd class="col-5 text-end text-success" id="editPaidAmount">0</dd>
+                  <dt class="col-7 text-end">New total</dt>
+                  <dd class="col-5 text-end fw-bold" id="editGrandTotal">0</dd>
+                  <dt class="col-7 text-end text-danger">New due</dt>
+                  <dd class="col-5 text-end fw-bold text-danger" id="editDueAmount">0</dd>
+                </dl>
+                <div class="form-text text-end">Previously collected payments are preserved. The edited total cannot be below the amount already paid.</div>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <div class="me-auto">
+              <label class="form-label mb-1" for="editInvoiceDate">Invoice Date</label>
+              <input type="date" name="invoice_date" id="editInvoiceDate" class="form-control" required>
+            </div>
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+            <button type="submit" class="btn btn-primary"><i class="bi bi-check2-circle"></i> Save Invoice</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
 <?php endif; ?>
 
 <script>
-function filterInvoiceRows() {
-  const query = document.getElementById('invoiceSearchInput').value.trim().toLowerCase();
-  const rows = document.querySelectorAll('.invoice-row');
-  const emptyRow = document.getElementById('invoiceEmptyRow');
-  let visible = 0;
+  const invoiceTable = document.getElementById('invoiceTable');
+  const invoiceColumnToggles = document.querySelectorAll('.invoice-column-toggle');
+  const optionalInvoiceColumns = ['date', 'time', 'profit'];
 
-  rows.forEach(row => {
-    const text = row.dataset.search || '';
-    const match = text.includes(query);
-    row.style.display = match ? '' : 'none';
-    if (match) visible++;
+  function updateInvoiceTableSpans() {
+    const visibleDateTimeColumns = optionalInvoiceColumns
+      .filter(column => column === 'date' || column === 'time')
+      .filter(column => invoiceTable.classList.contains(`show-${column}-column`))
+      .length;
+    const totalLabel = invoiceTable.querySelector('.invoice-total-label');
+    if (totalLabel) {
+      totalLabel.colSpan = 2 + visibleDateTimeColumns;
+    }
+
+    const visibleColumnCount = 7 + optionalInvoiceColumns
+      .filter(column => invoiceTable.classList.contains(`show-${column}-column`))
+      .length;
+    invoiceTable.querySelectorAll('.invoice-empty-message').forEach(cell => {
+      cell.colSpan = visibleColumnCount;
+    });
+  }
+
+  optionalInvoiceColumns.forEach(column => {
+    const visible = localStorage.getItem(`amarshop_invoice_${column}_visible`) === 'true';
+    invoiceTable.classList.toggle(`show-${column}-column`, visible);
+    invoiceColumnToggles.forEach(toggle => {
+      if (toggle.dataset.invoiceColumnToggle === column) {
+        toggle.checked = visible;
+      }
+    });
+  });
+  updateInvoiceTableSpans();
+
+  invoiceColumnToggles.forEach(toggle => {
+    toggle.addEventListener('change', () => {
+      const column = toggle.dataset.invoiceColumnToggle;
+      const visible = toggle.checked;
+      invoiceTable.classList.toggle(`show-${column}-column`, visible);
+      invoiceColumnToggles.forEach(otherToggle => {
+        if (otherToggle.dataset.invoiceColumnToggle === column) {
+          otherToggle.checked = visible;
+        }
+      });
+      localStorage.setItem(`amarshop_invoice_${column}_visible`, String(visible));
+      updateInvoiceTableSpans();
+    });
   });
 
-  if (emptyRow) {
-    emptyRow.classList.toggle('d-none', visible > 0 || rows.length === 0);
+  function openInvoiceItemsModal(button) {
+    const items = JSON.parse(button.dataset.items || '[]');
+    const list = document.getElementById('invoiceItemsList');
+    list.replaceChildren();
+    items.forEach(item => {
+      const row = document.createElement('li');
+      row.className = 'list-group-item d-flex justify-content-between gap-3';
+      const name = document.createElement('span');
+      name.textContent = item.name;
+      const quantity = document.createElement('span');
+      quantity.className = 'badge bg-secondary rounded-pill';
+      quantity.textContent = item.quantity;
+      row.append(name, quantity);
+      list.appendChild(row);
+    });
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('invoiceItemsModal')).show();
   }
-}
 
-function openInvoiceModal(btn) {
-  const data = JSON.parse(btn.dataset.invoice);
-  document.getElementById('modalInvoiceNo').textContent = data.invoice_no;
-  document.getElementById('modalInvoiceDate').textContent = data.date;
-  document.getElementById('modalCustomerName').textContent = data.customer_name || 'Walk-in Customer';
-  document.getElementById('modalCustomerPhone').textContent = data.customer_phone || '';
-  document.getElementById('modalInvoiceNote').textContent = data.note || 'N/A';
-  document.getElementById('modalSubTotal').textContent = data.sub_total;
-  document.getElementById('modalDiscount').textContent = data.discount_amount;
-  document.getElementById('modalGrandTotal').textContent = data.grand_total;
-  document.getElementById('modalPaidAmount').textContent = data.paid_amount;
-  document.getElementById('modalDueAmount').textContent = data.due_amount;
+  function filterInvoiceRows() {
+    const query = document.getElementById('invoiceSearchInput').value.trim().toLowerCase();
+    const rows = document.querySelectorAll('.invoice-row');
+    const emptyRow = document.getElementById('invoiceEmptyRow');
+    const invoiceCount = document.getElementById('invoiceCount');
+    let visible = 0;
 
-  const tbody = document.getElementById('modalInvoiceItems');
-  tbody.innerHTML = '';
+    rows.forEach(row => {
+      const text = row.dataset.search || '';
+      const match = text.includes(query);
+      row.style.display = match ? '' : 'none';
+      if (match) visible++;
+    });
 
-  (data.items || []).forEach((item, idx) => {
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
+    if (emptyRow) {
+      emptyRow.classList.toggle('d-none', visible > 0 || rows.length === 0);
+    }
+    if (invoiceCount) {
+      invoiceCount.textContent = String(visible);
+    }
+  }
+
+  function openInvoiceModal(btn) {
+    const data = JSON.parse(btn.dataset.invoice);
+    document.getElementById('modalInvoiceNo').textContent = `Invoice No-${data.invoice_no}`;
+    document.getElementById('modalInvoiceDate').textContent = data.date;
+    document.getElementById('modalCustomerName').textContent = data.customer_name || 'Walk-in Customer';
+    document.getElementById('modalCustomerPhone').textContent = data.customer_phone || '';
+    document.getElementById('modalInvoiceNote').textContent = data.note || 'N/A';
+    document.getElementById('modalSubTotal').textContent = data.sub_total;
+    document.getElementById('modalDiscount').textContent = data.discount_amount;
+    document.getElementById('modalGrandTotal').textContent = data.grand_total;
+    document.getElementById('modalPaidAmount').textContent = data.paid_amount;
+    document.getElementById('modalDueAmount').textContent = data.due_amount;
+
+    const tbody = document.getElementById('modalInvoiceItems');
+    tbody.innerHTML = '';
+
+    (data.items || []).forEach((item, idx) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
       <td>${idx + 1}</td>
       <td>${escapeHtml(item.product_code)}</td>
       <td>${escapeHtml(item.product_name)}</td>
@@ -763,37 +939,38 @@ function openInvoiceModal(btn) {
       <td class="text-center">${item.quantity}</td>
       <td class="text-end fw-semibold">${Math.round(parseFloat(item.total_price))}</td>
     `;
-    tbody.appendChild(tr);
-  });
+      tbody.appendChild(tr);
+    });
 
-  const modalEl = document.getElementById('invoiceModal');
-  const modal = new bootstrap.Modal(modalEl);
-  modal.show();
-}
+    const modalEl = document.getElementById('invoiceModal');
+    const modal = new bootstrap.Modal(modalEl);
+    modal.show();
+  }
 
-<?php if ($can_edit_invoices): ?>
-function openEditInvoiceModal(btn) {
-  const data = JSON.parse(btn.dataset.invoice);
-  document.getElementById('editSaleId').value = data.id;
-  document.getElementById('editInvoiceNumber').textContent = data.invoice_no;
-  document.getElementById('editInvoiceDate').value = data.invoice_date;
-  document.getElementById('editCustomerName').value = data.customer_name || '';
-  document.getElementById('editCustomerPhone').value = data.customer_phone || '';
-  document.getElementById('editInvoiceNote').value = data.note || '';
-  document.getElementById('editDiscountAmount').value = parseInt(String(data.discount_amount).replace(/,/g, ''), 10) || 0;
-  document.getElementById('editPaidAmount').textContent = parseInt(String(data.paid_amount).replace(/,/g, ''), 10) || 0;
+  <?php if ($can_edit_invoices): ?>
 
-  const tbody = document.getElementById('editInvoiceItems');
-  tbody.innerHTML = '';
-  (data.items || []).forEach(item => addInvoiceEditItem(item));
-  recalculateInvoiceEdit();
-  bootstrap.Modal.getOrCreateInstance(document.getElementById('editInvoiceModal')).show();
-}
+    function openEditInvoiceModal(btn) {
+      const data = JSON.parse(btn.dataset.invoice);
+      document.getElementById('editSaleId').value = data.id;
+      document.getElementById('editInvoiceNumber').textContent = data.invoice_no;
+      document.getElementById('editInvoiceDate').value = data.invoice_date;
+      document.getElementById('editCustomerName').value = data.customer_name || '';
+      document.getElementById('editCustomerPhone').value = data.customer_phone || '';
+      document.getElementById('editInvoiceNote').value = data.note || '';
+      document.getElementById('editDiscountAmount').value = parseInt(String(data.discount_amount).replace(/,/g, ''), 10) || 0;
+      document.getElementById('editPaidAmount').textContent = parseInt(String(data.paid_amount).replace(/,/g, ''), 10) || 0;
 
-function addInvoiceEditItem(item = null, focusCode = false) {
-  const tr = document.createElement('tr');
-  const tracked = item && parseInt(item.product_id, 10) > 0;
-  tr.innerHTML = `
+      const tbody = document.getElementById('editInvoiceItems');
+      tbody.innerHTML = '';
+      (data.items || []).forEach(item => addInvoiceEditItem(item));
+      recalculateInvoiceEdit();
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('editInvoiceModal')).show();
+    }
+
+    function addInvoiceEditItem(item = null, focusCode = false) {
+      const tr = document.createElement('tr');
+      const tracked = item && parseInt(item.product_id, 10) > 0;
+      tr.innerHTML = `
     <td>
       <input type="hidden" name="item_id[]" value="${item ? Number(item.id) : 0}">
       <input type="text" name="item_code[]" class="form-control form-control-sm edit-item-code" maxlength="100" ${tracked ? 'readonly' : ''}>
@@ -804,105 +981,105 @@ function addInvoiceEditItem(item = null, focusCode = false) {
     <td class="text-end fw-semibold edit-item-total">0</td>
     <td class="text-center"><button type="button" class="btn btn-sm btn-outline-danger" onclick="this.closest('tr').remove(); recalculateInvoiceEdit();" aria-label="Remove item"><i class="bi bi-x-lg"></i></button></td>
   `;
-  if (item) {
-    tr.querySelector('.edit-item-code').value = item.product_code || '';
-    tr.querySelector('.edit-item-name').value = item.product_name || '';
-    tr.querySelector('.edit-item-quantity').value = item.quantity;
-    tr.querySelector('.edit-item-price').value = item.sell_price;
-  } else {
-    tr.querySelector('.edit-item-code').value = 'CUSTOM';
-  }
-  tr.querySelectorAll('.edit-item-quantity, .edit-item-price').forEach(input => {
-    input.addEventListener('input', recalculateInvoiceEdit);
-  });
-  document.getElementById('editInvoiceItems').appendChild(tr);
-  recalculateInvoiceEdit();
-  if (focusCode) {
-    tr.querySelector('.edit-item-code').focus();
-  }
-}
-
-function recalculateInvoiceEdit() {
-  let subtotal = 0;
-  document.querySelectorAll('#editInvoiceItems tr').forEach(row => {
-    const quantity = parseInt(row.querySelector('.edit-item-quantity').value, 10) || 0;
-    const price = parseInt(row.querySelector('.edit-item-price').value, 10) || 0;
-    const lineTotal = quantity * price;
-    row.querySelector('.edit-item-total').textContent = lineTotal;
-    subtotal += lineTotal;
-  });
-  const discount = parseInt(document.getElementById('editDiscountAmount').value, 10) || 0;
-  const grandTotal = Math.max(0, subtotal - discount);
-  const paid = parseInt(document.getElementById('editPaidAmount').textContent, 10) || 0;
-  document.getElementById('editSubtotal').textContent = subtotal;
-  document.getElementById('editGrandTotal').textContent = grandTotal;
-  document.getElementById('editDueAmount').textContent = Math.max(0, grandTotal - paid);
-}
-
-function validateInvoiceEdit() {
-  const rows = document.querySelectorAll('#editInvoiceItems tr');
-  if (!rows.length) {
-    alert('An invoice must contain at least one item.');
-    return false;
-  }
-  const subtotal = parseInt(document.getElementById('editSubtotal').textContent, 10) || 0;
-  const discount = parseInt(document.getElementById('editDiscountAmount').value, 10) || 0;
-  const grandTotal = subtotal - discount;
-  const paid = parseInt(document.getElementById('editPaidAmount').textContent, 10) || 0;
-  if (discount > subtotal || grandTotal < paid) {
-    alert('Discount cannot exceed subtotal, and the total cannot be less than the amount already paid.');
-    return false;
-  }
-  if (grandTotal > paid) {
-    const customer = document.getElementById('editCustomerName').value.trim();
-    if (!customer || customer.toLowerCase() === 'walk-in customer') {
-      alert('A customer name is required when the invoice has a due balance.');
-      document.getElementById('editCustomerName').focus();
-      return false;
+      if (item) {
+        tr.querySelector('.edit-item-code').value = item.product_code || '';
+        tr.querySelector('.edit-item-name').value = item.product_name || '';
+        tr.querySelector('.edit-item-quantity').value = item.quantity;
+        tr.querySelector('.edit-item-price').value = item.sell_price;
+      } else {
+        tr.querySelector('.edit-item-code').value = 'CUSTOM';
+      }
+      tr.querySelectorAll('.edit-item-quantity, .edit-item-price').forEach(input => {
+        input.addEventListener('input', recalculateInvoiceEdit);
+      });
+      document.getElementById('editInvoiceItems').appendChild(tr);
+      recalculateInvoiceEdit();
+      if (focusCode) {
+        tr.querySelector('.edit-item-code').focus();
+      }
     }
-  }
-  return true;
-}
 
-document.getElementById('editInvoiceForm')?.addEventListener('keydown', function (event) {
-  if (event.key !== 'Enter') return;
-
-  const input = event.target;
-  const row = input.closest('#editInvoiceItems tr');
-  if (!row) return;
-
-  let nextInput = null;
-  if (input.classList.contains('edit-item-code')) {
-    nextInput = row.querySelector('.edit-item-name');
-  } else if (input.classList.contains('edit-item-name')) {
-    nextInput = row.querySelector('.edit-item-quantity');
-  } else if (input.classList.contains('edit-item-quantity')) {
-    nextInput = row.querySelector('.edit-item-price');
-  } else if (input.classList.contains('edit-item-price')) {
-    nextInput = row.nextElementSibling?.querySelector('.edit-item-code');
-  } else {
-    return;
-  }
-
-  event.preventDefault();
-  if (nextInput) {
-    nextInput.focus();
-    if (typeof nextInput.select === 'function' && nextInput.tagName === 'INPUT') {
-      nextInput.select();
+    function recalculateInvoiceEdit() {
+      let subtotal = 0;
+      document.querySelectorAll('#editInvoiceItems tr').forEach(row => {
+        const quantity = parseInt(row.querySelector('.edit-item-quantity').value, 10) || 0;
+        const price = parseInt(row.querySelector('.edit-item-price').value, 10) || 0;
+        const lineTotal = quantity * price;
+        row.querySelector('.edit-item-total').textContent = lineTotal;
+        subtotal += lineTotal;
+      });
+      const discount = parseInt(document.getElementById('editDiscountAmount').value, 10) || 0;
+      const grandTotal = Math.max(0, subtotal - discount);
+      const paid = parseInt(document.getElementById('editPaidAmount').textContent, 10) || 0;
+      document.getElementById('editSubtotal').textContent = subtotal;
+      document.getElementById('editGrandTotal').textContent = grandTotal;
+      document.getElementById('editDueAmount').textContent = Math.max(0, grandTotal - paid);
     }
-  } else if (input.classList.contains('edit-item-price')) {
-    this.requestSubmit();
-  }
-});
-<?php endif; ?>
 
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+    function validateInvoiceEdit() {
+      const rows = document.querySelectorAll('#editInvoiceItems tr');
+      if (!rows.length) {
+        alert('An invoice must contain at least one item.');
+        return false;
+      }
+      const subtotal = parseInt(document.getElementById('editSubtotal').textContent, 10) || 0;
+      const discount = parseInt(document.getElementById('editDiscountAmount').value, 10) || 0;
+      const grandTotal = subtotal - discount;
+      const paid = parseInt(document.getElementById('editPaidAmount').textContent, 10) || 0;
+      if (discount > subtotal || grandTotal < paid) {
+        alert('Discount cannot exceed subtotal, and the total cannot be less than the amount already paid.');
+        return false;
+      }
+      if (grandTotal > paid) {
+        const customer = document.getElementById('editCustomerName').value.trim();
+        if (!customer || customer.toLowerCase() === 'walk-in customer') {
+          alert('A customer name is required when the invoice has a due balance.');
+          document.getElementById('editCustomerName').focus();
+          return false;
+        }
+      }
+      return true;
+    }
+
+    document.getElementById('editInvoiceForm')?.addEventListener('keydown', function(event) {
+      if (event.key !== 'Enter') return;
+
+      const input = event.target;
+      const row = input.closest('#editInvoiceItems tr');
+      if (!row) return;
+
+      let nextInput = null;
+      if (input.classList.contains('edit-item-code')) {
+        nextInput = row.querySelector('.edit-item-name');
+      } else if (input.classList.contains('edit-item-name')) {
+        nextInput = row.querySelector('.edit-item-quantity');
+      } else if (input.classList.contains('edit-item-quantity')) {
+        nextInput = row.querySelector('.edit-item-price');
+      } else if (input.classList.contains('edit-item-price')) {
+        nextInput = row.nextElementSibling?.querySelector('.edit-item-code');
+      } else {
+        return;
+      }
+
+      event.preventDefault();
+      if (nextInput) {
+        nextInput.focus();
+        if (typeof nextInput.select === 'function' && nextInput.tagName === 'INPUT') {
+          nextInput.select();
+        }
+      } else if (input.classList.contains('edit-item-price')) {
+        this.requestSubmit();
+      }
+    });
+  <?php endif; ?>
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
 </script>
 
 <?php include_once 'includes/footer.php'; ?>

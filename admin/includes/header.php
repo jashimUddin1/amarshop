@@ -76,7 +76,7 @@ foreach ($admin_count_badge_defaults as $tab_key => $defaults) {
 
 $admin_nav_links = [
   ['key' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'speedometer2', 'href' => 'index.php'],
-  ['key' => 'sales', 'label' => 'Cash Memo', 'icon' => 'cash-coin', 'href' => 'sales_manage.php'],
+  ['key' => 'sales', 'label' => 'Cash Memo', 'icon' => 'cash-coin', 'href' => 'cash_memo.php'],
   ['key' => 'baki_list', 'label' => 'Baki List', 'icon' => 'journal-text', 'href' => 'due_management.php'],
   ['key' => 'sales-invoices', 'label' => 'Invoices', 'icon' => 'receipt', 'href' => 'sales_invoices.php'],
   ['key' => 'products', 'label' => 'Products', 'icon' => 'box-seam', 'href' => 'products.php'],
