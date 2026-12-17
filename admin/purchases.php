@@ -10,25 +10,30 @@ $csrf_token = $_SESSION['purchases_csrf'] ?? bin2hex(random_bytes(32));
 $_SESSION['purchases_csrf'] = $csrf_token;
 $notice = is_array($_SESSION['purchases_notice'] ?? null) ? $_SESSION['purchases_notice'] : null;
 unset($_SESSION['purchases_notice']);
-$active_tab = is_string($_GET['tab'] ?? null) && in_array($_GET['tab'], ['purchases', 'new', 'suppliers'], true)
+$open_purchase_modal = false;
+$open_supplier_modal = false;
+$active_tab = is_string($_GET['tab'] ?? null) && in_array($_GET['tab'], ['purchases', 'suppliers'], true)
     ? $_GET['tab']
     : 'purchases';
+$can_delete_suppliers = admin_can_manage_role_permissions((string)($_SESSION['user_role'] ?? ''));
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = is_string($_POST['action'] ?? null) ? $_POST['action'] : '';
     try {
         $csrf = is_string($_POST['csrf_token'] ?? null) ? $_POST['csrf_token'] : '';
         if (!hash_equals($csrf_token, $csrf)) {
             throw new InvalidArgumentException('Request verification failed. Reload the page and try again.');
         }
-        $action = is_string($_POST['action'] ?? null) ? $_POST['action'] : '';
         if ($action === 'add_supplier') {
             $name = trim((string)($_POST['name'] ?? ''));
             $phone = trim((string)($_POST['phone'] ?? ''));
             $email = trim((string)($_POST['email'] ?? ''));
             $address = trim((string)($_POST['address'] ?? ''));
-            if ($name === '' || strlen($name) > 180 || strlen($phone) > 40 ||
+            if (
+                $name === '' || strlen($name) > 180 || strlen($phone) > 40 ||
                 strlen($email) > 191 || strlen($address) > 5000 ||
-                ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL))) {
+                $email !== '' && (!filter_var($email, FILTER_VALIDATE_EMAIL) || $email === purchase_cash_supplier_email())
+            ) {
                 throw new InvalidArgumentException('Enter a supplier name and valid contact details.');
             }
             $stmt = $pdo->prepare('INSERT INTO suppliers (name, phone, email, address) VALUES (:name, :phone, :email, :address)');
@@ -39,6 +44,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':address' => $address !== '' ? $address : null,
             ]);
             $_SESSION['purchases_notice'] = ['type' => 'success', 'message' => 'Supplier added.'];
+            header('Location: purchases.php?tab=suppliers&supplier_added=1');
+            exit;
+        }
+
+        if ($action === 'delete_supplier') {
+            if (!$can_delete_suppliers) {
+                http_response_code(403);
+                throw new InvalidArgumentException('Only the CEO or MD can delete suppliers.');
+            }
+            $supplier_id = filter_var($_POST['supplier_id'] ?? null, FILTER_VALIDATE_INT);
+            if ($supplier_id === false || $supplier_id === null || $supplier_id <= 0) {
+                throw new InvalidArgumentException('Choose a valid supplier.');
+            }
+            $supplier_identity = $pdo->prepare('SELECT email FROM suppliers WHERE id = :id');
+            $supplier_identity->execute([':id' => $supplier_id]);
+            if ($supplier_identity->fetchColumn() === purchase_cash_supplier_email()) {
+                throw new InvalidArgumentException('The system Cash Supplier cannot be deleted.');
+            }
+            $delete_supplier = $pdo->prepare("UPDATE suppliers SET status = 'deleted' WHERE id = :id AND status <> 'deleted'");
+            $delete_supplier->execute([':id' => $supplier_id]);
+            if ($delete_supplier->rowCount() !== 1) {
+                throw new InvalidArgumentException('Supplier not found.');
+            }
+            $_SESSION['purchases_notice'] = ['type' => 'success', 'message' => 'Supplier deleted.'];
             header('Location: purchases.php?tab=suppliers');
             exit;
         }
@@ -48,9 +77,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($supplier_id === false || $supplier_id === null || $supplier_id <= 0) {
                 throw new InvalidArgumentException('Choose a valid supplier.');
             }
+            $supplier_identity = $pdo->prepare('SELECT email FROM suppliers WHERE id = :id');
+            $supplier_identity->execute([':id' => $supplier_id]);
+            if ($supplier_identity->fetchColumn() === purchase_cash_supplier_email()) {
+                throw new InvalidArgumentException('The system Cash Supplier cannot be deactivated.');
+            }
             $stmt = $pdo->prepare("
                 UPDATE suppliers SET status = IF(status = 'active', 'inactive', 'active')
-                WHERE id = :id
+                WHERE id = :id AND status IN ('active', 'inactive')
             ");
             $stmt->execute([':id' => $supplier_id]);
             if ($stmt->rowCount() !== 1) {
@@ -64,7 +98,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action !== 'create_purchase') {
             throw new InvalidArgumentException('Invalid purchase action.');
         }
-        $supplier_id = filter_var($_POST['supplier_id'] ?? null, FILTER_VALIDATE_INT);
+        $supplier_value = is_string($_POST['supplier_id'] ?? null) ? trim($_POST['supplier_id']) : '';
+        $is_cash_supplier = $supplier_value === 'cash_supplier';
+        $supplier_id = $is_cash_supplier ? 0 : filter_var($supplier_value, FILTER_VALIDATE_INT);
         $purchase_date = is_string($_POST['purchase_date'] ?? null) ? $_POST['purchase_date'] : '';
         $supplier_invoice = trim((string)($_POST['supplier_invoice'] ?? ''));
         $discount = filter_var($_POST['discount_amount'] ?? '0', FILTER_VALIDATE_FLOAT);
@@ -84,9 +120,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $unit_costs = $_POST['unit_cost'] ?? [];
         $valid_date = DateTime::createFromFormat('Y-m-d', $purchase_date);
         $today = new DateTime('today');
-        if ($supplier_id === false || $supplier_id === null || $supplier_id <= 0 ||
+        if (
+            !$is_cash_supplier && ($supplier_id === false || $supplier_id === null || $supplier_id <= 0) ||
             !$valid_date || $valid_date->format('Y-m-d') !== $purchase_date || $valid_date > $today ||
-            $supplier_invoice === '' || strlen($supplier_invoice) > 100 ||
+            !$is_cash_supplier && $supplier_invoice === '' || strlen($supplier_invoice) > 100 ||
             $discount === false || $extra_cost === false || $paid_amount === false ||
             $discount < 0 || $extra_cost < 0 || $paid_amount < 0 ||
             !in_array($payment_method, ['cash', 'bank', 'mobile_banking', 'cheque', 'other'], true) ||
@@ -104,7 +141,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             count($product_modes) !== count($sell_markup_percentages) ||
             count($product_modes) !== count($discount_percentages) ||
             count($product_modes) !== count($quantities) ||
-            count($product_modes) !== count($unit_costs)) {
+            count($product_modes) !== count($unit_costs)
+        ) {
             throw new InvalidArgumentException('Review supplier, date, invoice, payment and line item details.');
         }
 
@@ -119,10 +157,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $reseller_markup = filter_var($reseller_markup_percentages[$index] ?? null, FILTER_VALIDATE_FLOAT);
             $sell_markup = filter_var($sell_markup_percentages[$index] ?? null, FILTER_VALIDATE_FLOAT);
             $discount_percent = filter_var($discount_percentages[$index] ?? null, FILTER_VALIDATE_FLOAT);
-            if (!in_array($product_mode, ['restock', 'new'], true) ||
+            if (
+                !in_array($product_mode, ['restock', 'new'], true) ||
                 $quantity === false || $quantity === null || $quantity <= 0 || $quantity > 100000 ||
                 $unit_cost === false || $unit_cost < 0 || $unit_cost > 99999999.99 ||
-                $reseller_markup === false || $sell_markup === false || $discount_percent === false) {
+                $reseller_markup === false || $sell_markup === false || $discount_percent === false
+            ) {
                 throw new InvalidArgumentException('Each purchase line needs a product, quantity, unit cost and valid price percentages.');
             }
             $unit_cost = round((float)$unit_cost, 2);
@@ -151,8 +191,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $product_name = trim((string)($new_product_names[$index] ?? ''));
                 $product_code = trim((string)($new_product_codes[$index] ?? ''));
                 $code_key = strtolower($product_code);
-                if ($product_name === '' || strlen($product_name) > 255 ||
-                    $product_code === '' || strlen($product_code) > 50) {
+                if (
+                    $product_name === '' || strlen($product_name) > 255 ||
+                    $product_code === '' || strlen($product_code) > 50
+                ) {
                     throw new InvalidArgumentException('Enter a product name and product code for each new product.');
                 }
                 if (isset($seen_new_codes[$code_key])) {
@@ -166,6 +208,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $pdo->beginTransaction();
+        if ($is_cash_supplier) {
+            $supplier_id = ensure_cash_supplier($pdo);
+        }
         $supplier_stmt = $pdo->prepare("SELECT id FROM suppliers WHERE id = :id AND status = 'active' FOR UPDATE");
         $supplier_stmt->execute([':id' => $supplier_id]);
         if (!$supplier_stmt->fetchColumn()) {
@@ -240,7 +285,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $insert_purchase->execute([
             ':code' => $purchase_code,
             ':supplier' => $supplier_id,
-            ':invoice' => $supplier_invoice,
+            ':invoice' => $supplier_invoice !== '' ? $supplier_invoice : null,
             ':date' => $purchase_date,
             ':subtotal' => $subtotal,
             ':discount' => $discount,
@@ -322,14 +367,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->rollBack();
         }
         $notice = ['type' => 'warning', 'message' => $e->getMessage()];
-        $active_tab = $action === 'add_supplier' || $action === 'toggle_supplier' ? 'suppliers' : 'new';
+        $active_tab = $action === 'add_supplier' || $action === 'toggle_supplier' || $action === 'delete_supplier'
+            ? 'suppliers'
+            : 'purchases';
+        $open_purchase_modal = $active_tab === 'purchases';
+        $open_supplier_modal = $action === 'add_supplier';
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
         error_log('Purchase entry failed: ' . $e->getMessage());
         $notice = ['type' => 'danger', 'message' => 'Purchase could not be saved. Please try again.'];
-        $active_tab = 'new';
+        $active_tab = $action === 'delete_supplier' ? 'suppliers' : 'purchases';
+        $open_purchase_modal = $active_tab === 'purchases';
+        $open_supplier_modal = $action === 'add_supplier';
     }
 }
 
@@ -358,7 +409,7 @@ $purchase_stmt = $pdo->prepare("
 ");
 $purchase_stmt->execute($params);
 $purchases = $purchase_stmt->fetchAll(PDO::FETCH_ASSOC);
-$suppliers = $pdo->query("
+$supplier_list_stmt = $pdo->prepare("
     SELECT s.*,
         COALESCE(p.total_purchase, 0) AS total_purchase,
         COALESCE(r.total_return, 0) AS total_return,
@@ -367,8 +418,11 @@ $suppliers = $pdo->query("
     LEFT JOIN (SELECT supplier_id, SUM(total_amount) AS total_purchase FROM purchases GROUP BY supplier_id) p ON p.supplier_id = s.id
     LEFT JOIN (SELECT p.supplier_id, SUM(r.total_amount) AS total_return FROM purchase_returns r JOIN purchases p ON p.id = r.purchase_id GROUP BY p.supplier_id) r ON r.supplier_id = s.id
     LEFT JOIN (SELECT p.supplier_id, SUM(pay.amount) AS total_paid FROM purchase_payments pay JOIN purchases p ON p.id = pay.purchase_id GROUP BY p.supplier_id) pay ON pay.supplier_id = s.id
+    WHERE s.status <> 'deleted' AND (s.email IS NULL OR s.email <> :cash_supplier_email)
     ORDER BY s.name
-")->fetchAll(PDO::FETCH_ASSOC);
+");
+$supplier_list_stmt->execute([':cash_supplier_email' => purchase_cash_supplier_email()]);
+$suppliers = $supplier_list_stmt->fetchAll(PDO::FETCH_ASSOC);
 $active_suppliers = array_values(array_filter($suppliers, static fn(array $supplier): bool => $supplier['status'] === 'active'));
 $products = $pdo->query("
     SELECT id, product_code, name, size, purchase_price, stock, reseller_markup_percent,
@@ -392,253 +446,408 @@ $page_title = 'Product Purchases';
 $current_page = 'purchases';
 include_once __DIR__ . '/includes/header.php';
 ?>
+<style>
+    #purchaseEntryModal .modal-content {
+        height: 100%;
+    }
+
+    #createPurchaseForm {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-height: 0;
+    }
+
+    #createPurchaseForm .modal-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+    }
+</style>
+
 <div class="d-flex justify-content-between align-items-center gap-2 px-2 pt-3 pb-2">
-    <div><h1 class="h4 fw-bold mb-1">Product Purchases</h1><p class="small text-muted mb-0">Purchase stock, record supplier payments and track balances.</p></div>
-    <a class="btn btn-success" href="purchases.php?tab=new"><i class="bi bi-bag-plus me-1"></i>New purchase</a>
+    <div>
+        <h1 class="h4 fw-bold mb-1">Product Purchases</h1>
+        <p class="small text-muted mb-0">Purchase stock, record supplier payments and track balances.</p>
+    </div>
+    <div class="d-flex gap-2">
+        <?php if ($active_tab === 'suppliers'): ?>
+            <a class="btn btn-outline-secondary" href="purchases.php"><i class="bi bi-arrow-left me-1"></i>Purchase history</a>
+            <button class="btn btn-success" type="button" data-bs-toggle="modal" data-bs-target="#addSupplierModal"><i class="bi bi-plus-circle me-1"></i>Add supplier</button>
+        <?php else: ?>
+            <a class="btn btn-outline-primary" href="purchases.php?tab=suppliers"><i class="bi bi-people me-1"></i>Suppliers</a>
+            <button class="btn btn-success" type="button" data-bs-toggle="modal" data-bs-target="#purchaseEntryModal"><i class="bi bi-bag-plus me-1"></i>New purchase</button>
+        <?php endif; ?>
+    </div>
 </div>
 <div class="overflow-y-auto px-2 pb-3">
-    <?php if ($notice): ?><div class="alert alert-<?= htmlspecialchars($notice['type'], ENT_QUOTES, 'UTF-8'); ?>" role="alert"><?= htmlspecialchars($notice['message'], ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
-    <ul class="nav nav-tabs mb-3">
-        <li class="nav-item"><a class="nav-link <?= $active_tab === 'purchases' ? 'active' : ''; ?>" href="purchases.php?tab=purchases">Purchase history</a></li>
-        <li class="nav-item"><a class="nav-link <?= $active_tab === 'new' ? 'active' : ''; ?>" href="purchases.php?tab=new">New purchase</a></li>
-        <li class="nav-item"><a class="nav-link <?= $active_tab === 'suppliers' ? 'active' : ''; ?>" href="purchases.php?tab=suppliers">Suppliers</a></li>
-    </ul>
+    <?php if ($notice): ?><div class="alert alert-<?= htmlspecialchars($notice['type'], ENT_QUOTES, 'UTF-8'); ?> alert-dismissible fade show" role="alert"><?= htmlspecialchars($notice['message'], ENT_QUOTES, 'UTF-8'); ?><button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div><?php endif; ?>
 
-    <?php if ($active_tab === 'new'): ?>
-        <?php if (!$active_suppliers): ?><div class="alert alert-warning">Add an active supplier before recording a purchase. <a href="purchases.php?tab=suppliers">Manage suppliers</a></div><?php endif; ?>
-        <form method="post" class="card shadow-sm">
-            <div class="card-header fw-semibold">Record received stock</div>
-            <div class="card-body">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>"><input type="hidden" name="action" value="create_purchase">
-                <div class="row g-3 mb-3">
-                    <div class="col-md-4"><label class="form-label" for="supplier">Supplier</label><select class="form-select" id="supplier" name="supplier_id" required><option value="">Select supplier</option><?php foreach ($active_suppliers as $supplier): ?><option value="<?= (int)$supplier['id']; ?>"><?= htmlspecialchars($supplier['name'] . ($supplier['phone'] ? ' · ' . $supplier['phone'] : ''), ENT_QUOTES, 'UTF-8'); ?></option><?php endforeach; ?></select></div>
-                    <div class="col-md-3"><label class="form-label" for="purchaseDate">Purchase date</label><input class="form-control" id="purchaseDate" type="date" name="purchase_date" value="<?= date('Y-m-d'); ?>" max="<?= date('Y-m-d'); ?>" required></div>
-                    <div class="col-md-5"><label class="form-label" for="supplierInvoice">Supplier invoice / challan no.</label><input class="form-control" id="supplierInvoice" name="supplier_invoice" maxlength="100" required></div>
-                </div>
-                <div class="table-responsive"><table class="table align-middle" id="purchaseLines">
-                    <thead class="table-light"><tr><th style="min-width:300px">Product</th><th>Current stock</th><th style="min-width:110px">Quantity</th><th style="min-width:140px">Unit cost (৳)</th><th>Line total</th><th></th></tr></thead>
-                    <tbody id="purchaseLineRows">
-                        <tr class="purchase-line">
-                            <td>
-                                <div class="btn-group btn-group-sm mb-2" role="group" aria-label="Product type">
-                                    <button class="btn btn-outline-primary product-mode-btn active" type="button" data-mode="restock" aria-pressed="true">Re-stock</button>
-                                    <button class="btn btn-outline-primary product-mode-btn" type="button" data-mode="new" aria-pressed="false">New</button>
+    <?php if ($active_tab !== 'suppliers'): ?>
+        <div class="modal fade" id="purchaseEntryModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-lg-down">
+                <div class="modal-content">
+                    <form method="post" id="createPurchaseForm">
+                        <div class="modal-header">
+                            <h2 class="modal-title h5 fw-semibold">Record received stock</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                        </div>
+                        <div class="modal-body">
+                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>"><input type="hidden" name="action" value="create_purchase">
+                            <div class="row g-3 mb-3">
+                                <div class="col-md-4"><label class="form-label" for="supplier">Supplier</label><select class="form-select" id="supplier" name="supplier_id" required>
+                                        <option value="">Select supplier</option>
+                                        <option value="cash_supplier">Cash Supplier (No Name)</option>
+                                        <?php foreach ($active_suppliers as $supplier): ?><option value="<?= (int)$supplier['id']; ?>"><?= htmlspecialchars($supplier['name'] . ($supplier['phone'] ? ' · ' . $supplier['phone'] : ''), ENT_QUOTES, 'UTF-8'); ?></option><?php endforeach; ?>
+                                    </select></div>
+                                <div class="col-md-3"><label class="form-label" for="purchaseDate">Purchase date</label><input class="form-control" id="purchaseDate" type="date" name="purchase_date" value="<?= date('Y-m-d'); ?>" max="<?= date('Y-m-d'); ?>" required></div>
+                                <div class="col-md-5"><label class="form-label" for="supplierInvoice">Supplier invoice / challan no.</label><input class="form-control" id="supplierInvoice" name="supplier_invoice" maxlength="100" required></div>
+                            </div>
+                            <div class="table-responsive">
+                                <table class="table align-middle" id="purchaseLines">
+                                    <thead class="table-light">
+                                        <tr>
+                                            <th style="min-width:300px">Product</th>
+                                            <th>Current stock</th>
+                                            <th style="min-width:110px">Quantity</th>
+                                            <th style="min-width:140px">Unit cost (৳)</th>
+                                            <th>Line total</th>
+                                            <th></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="purchaseLineRows">
+                                        <tr class="purchase-line">
+                                            <td>
+                                                <div class="btn-group btn-group-sm mb-2" role="group" aria-label="Product type">
+                                                    <button class="btn btn-outline-primary product-mode-btn active" type="button" data-mode="restock" aria-pressed="true">Re-stock</button>
+                                                    <button class="btn btn-outline-primary product-mode-btn" type="button" data-mode="new" aria-pressed="false">New</button>
+                                                </div>
+                                                <input class="product-mode" type="hidden" name="product_mode[]" value="restock">
+                                                <input class="selected-product-id" type="hidden" name="product_id[]">
+                                                <div class="restock-fields">
+                                                    <input class="form-control product-code-input" type="text" list="purchaseProductCodes" maxlength="50" placeholder="Enter product code" autocomplete="off" required aria-label="Existing product code">
+                                                    <div class="product-match small text-muted mt-1" aria-live="polite"></div>
+                                                </div>
+                                                <div class="new-fields d-none">
+                                                    <input class="form-control new-product-name mb-2" type="text" name="new_product_name[]" maxlength="255" placeholder="Product name" aria-label="New product name">
+                                                    <input class="form-control new-product-code" type="text" name="new_product_code[]" maxlength="50" placeholder="New product code" aria-label="New product code">
+                                                </div>
+                                                <div class="row g-1 mt-2">
+                                                    <div class="col-4"><label class="form-label small mb-1">Reseller markup %</label><input class="form-control form-control-sm reseller-markup" name="reseller_markup_percent[]" type="number" min="0" max="999.99" step="0.01" placeholder="0" required></div>
+                                                    <div class="col-4"><label class="form-label small mb-1">Retail markup %</label><input class="form-control form-control-sm sell-markup" name="sell_markup_percent[]" type="number" min="0" max="999.99" step="0.01" placeholder="20" required></div>
+                                                    <div class="col-4"><label class="form-label small mb-1">Site discount %</label><input class="form-control form-control-sm discount-percent" name="discount_percent[]" type="number" min="0" max="99.99" step="0.01" placeholder="0" required></div>
+                                                </div>
+                                            </td>
+                                            <td class="current-stock text-muted">—</td>
+                                            <td><input class="form-control line-quantity" type="number" name="quantity[]" min="1" step="1" value="1" required></td>
+                                            <td><input class="form-control line-cost" type="number" name="unit_cost[]" min="0" step="0.01" value="0.00" required></td>
+                                            <td class="line-total">৳0.00</td>
+                                            <td><button class="btn btn-sm btn-outline-danger remove-line" type="button" aria-label="Remove item" disabled><i class="bi bi-trash"></i></button></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <button class="btn btn-sm btn-outline-primary mb-3" id="addPurchaseLine" type="button"><i class="bi bi-plus-lg me-1"></i>Add product</button>
+                            <div class="row g-3 justify-content-end">
+                                <div class="col-md-3"><label class="form-label" for="discountAmount">Discount (৳)</label><input class="form-control purchase-adjustment" id="discountAmount" name="discount_amount" type="number" min="0" step="0.01" value="0"></div>
+                                <div class="col-md-3"><label class="form-label" for="extraCost">Other costs (৳)</label><input class="form-control purchase-adjustment" id="extraCost" name="extra_cost" type="number" min="0" step="0.01" value="0"></div>
+                                <div class="col-md-3"><label class="form-label" for="paidAmount">Paid now (৳)</label><input class="form-control" id="paidAmount" name="paid_amount" type="number" min="0" step="0.01" value="0" required></div>
+                                <div class="col-md-3"><label class="form-label" for="paymentMethod">Payment method</label><select class="form-select" id="paymentMethod" name="payment_method">
+                                        <option value="cash">Cash</option>
+                                        <option value="bank">Bank</option>
+                                        <option value="mobile_banking">Mobile banking</option>
+                                        <option value="cheque">Cheque</option>
+                                        <option value="other">Other</option>
+                                    </select></div>
+                                <div class="col-md-4"><label class="form-label" for="referenceNo">Payment reference</label><input class="form-control" id="referenceNo" name="reference_no" maxlength="100"></div>
+                                <div class="col-md-8"><label class="form-label" for="purchaseNotes">Notes</label><input class="form-control" id="purchaseNotes" name="notes" maxlength="5000"></div>
+                                <div class="col-md-6 text-md-end">
+                                    <div>Subtotal: <strong id="purchaseSubtotal">৳0.00</strong></div>
+                                    <div>Purchase total: <strong id="purchaseTotal">৳0.00</strong></div>
                                 </div>
-                                <input class="product-mode" type="hidden" name="product_mode[]" value="restock">
-                                <input class="selected-product-id" type="hidden" name="product_id[]">
-                                <div class="restock-fields">
-                                    <input class="form-control product-code-input" type="text" list="purchaseProductCodes" maxlength="50" placeholder="Enter product code" autocomplete="off" required aria-label="Existing product code">
-                                    <div class="product-match small text-muted mt-1" aria-live="polite"></div>
-                                </div>
-                                <div class="new-fields d-none">
-                                    <input class="form-control new-product-name mb-2" type="text" name="new_product_name[]" maxlength="255" placeholder="Product name" aria-label="New product name">
-                                    <input class="form-control new-product-code" type="text" name="new_product_code[]" maxlength="50" placeholder="New product code" aria-label="New product code">
-                                </div>
-                                <div class="row g-1 mt-2">
-                                    <div class="col-4"><label class="form-label small mb-1">Reseller markup %</label><input class="form-control form-control-sm reseller-markup" name="reseller_markup_percent[]" type="number" min="0" max="999.99" step="0.01" placeholder="0" required></div>
-                                    <div class="col-4"><label class="form-label small mb-1">Retail markup %</label><input class="form-control form-control-sm sell-markup" name="sell_markup_percent[]" type="number" min="0" max="999.99" step="0.01" placeholder="20" required></div>
-                                    <div class="col-4"><label class="form-label small mb-1">Site discount %</label><input class="form-control form-control-sm discount-percent" name="discount_percent[]" type="number" min="0" max="99.99" step="0.01" placeholder="0" required></div>
-                                </div>
-                            </td>
-                            <td class="current-stock text-muted">—</td><td><input class="form-control line-quantity" type="number" name="quantity[]" min="1" step="1" value="1" required></td>
-                            <td><input class="form-control line-cost" type="number" name="unit_cost[]" min="0" step="0.01" value="0.00" required></td><td class="line-total">৳0.00</td>
-                            <td><button class="btn btn-sm btn-outline-danger remove-line" type="button" aria-label="Remove item" disabled><i class="bi bi-trash"></i></button></td>
-                        </tr>
-                    </tbody>
-                </table></div>
-                <button class="btn btn-sm btn-outline-primary mb-3" id="addPurchaseLine" type="button"><i class="bi bi-plus-lg me-1"></i>Add product</button>
-                <div class="row g-3 justify-content-end">
-                    <div class="col-md-3"><label class="form-label" for="discountAmount">Discount (৳)</label><input class="form-control purchase-adjustment" id="discountAmount" name="discount_amount" type="number" min="0" step="0.01" value="0"></div>
-                    <div class="col-md-3"><label class="form-label" for="extraCost">Other costs (৳)</label><input class="form-control purchase-adjustment" id="extraCost" name="extra_cost" type="number" min="0" step="0.01" value="0"></div>
-                    <div class="col-md-3"><label class="form-label" for="paidAmount">Paid now (৳)</label><input class="form-control" id="paidAmount" name="paid_amount" type="number" min="0" step="0.01" value="0" required></div>
-                    <div class="col-md-3"><label class="form-label" for="paymentMethod">Payment method</label><select class="form-select" id="paymentMethod" name="payment_method"><option value="cash">Cash</option><option value="bank">Bank</option><option value="mobile_banking">Mobile banking</option><option value="cheque">Cheque</option><option value="other">Other</option></select></div>
-                    <div class="col-md-4"><label class="form-label" for="referenceNo">Payment reference</label><input class="form-control" id="referenceNo" name="reference_no" maxlength="100"></div>
-                    <div class="col-md-8"><label class="form-label" for="purchaseNotes">Notes</label><input class="form-control" id="purchaseNotes" name="notes" maxlength="5000"></div>
-                    <div class="col-md-6 text-md-end"><div>Subtotal: <strong id="purchaseSubtotal">৳0.00</strong></div><div>Purchase total: <strong id="purchaseTotal">৳0.00</strong></div></div>
+                            </div>
+                        </div>
+                        <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-success" type="submit" <?= !$active_suppliers ? 'disabled' : ''; ?>>Save purchase &amp; add stock</button></div>
+                    </form>
                 </div>
             </div>
-            <div class="card-footer text-end"><button class="btn btn-success" type="submit" <?= !$active_suppliers ? 'disabled' : ''; ?>>Save purchase &amp; add stock</button></div>
-        </form>
-        <template id="purchaseLineTemplate"><tr class="purchase-line">
-            <td>
-                <div class="btn-group btn-group-sm mb-2" role="group" aria-label="Product type">
-                    <button class="btn btn-outline-primary product-mode-btn active" type="button" data-mode="restock" aria-pressed="true">Re-stock</button>
-                    <button class="btn btn-outline-primary product-mode-btn" type="button" data-mode="new" aria-pressed="false">New</button>
-                </div>
-                <input class="product-mode" type="hidden" name="product_mode[]" value="restock">
-                <input class="selected-product-id" type="hidden" name="product_id[]">
-                <div class="restock-fields">
-                    <input class="form-control product-code-input" type="text" list="purchaseProductCodes" maxlength="50" placeholder="Enter product code" autocomplete="off" required aria-label="Existing product code">
-                    <div class="product-match small text-muted mt-1" aria-live="polite"></div>
-                </div>
-                <div class="new-fields d-none">
-                    <input class="form-control new-product-name mb-2" type="text" name="new_product_name[]" maxlength="255" placeholder="Product name" aria-label="New product name">
-                    <input class="form-control new-product-code" type="text" name="new_product_code[]" maxlength="50" placeholder="New product code" aria-label="New product code">
-                </div>
-                <div class="row g-1 mt-2">
-                    <div class="col-4"><label class="form-label small mb-1">Reseller markup %</label><input class="form-control form-control-sm reseller-markup" name="reseller_markup_percent[]" type="number" min="0" max="999.99" step="0.01" placeholder="0" required></div>
-                    <div class="col-4"><label class="form-label small mb-1">Retail markup %</label><input class="form-control form-control-sm sell-markup" name="sell_markup_percent[]" type="number" min="0" max="999.99" step="0.01" placeholder="20" required></div>
-                    <div class="col-4"><label class="form-label small mb-1">Site discount %</label><input class="form-control form-control-sm discount-percent" name="discount_percent[]" type="number" min="0" max="99.99" step="0.01" placeholder="0" required></div>
-                </div>
-            </td>
-            <td class="current-stock text-muted">—</td><td><input class="form-control line-quantity" type="number" name="quantity[]" min="1" step="1" value="1" required></td>
-            <td><input class="form-control line-cost" type="number" name="unit_cost[]" min="0" step="0.01" value="0.00" required></td><td class="line-total">৳0.00</td>
-            <td><button class="btn btn-sm btn-outline-danger remove-line" type="button" aria-label="Remove item"><i class="bi bi-trash"></i></button></td>
-        </tr></template>
+        </div>
+        <template id="purchaseLineTemplate">
+            <tr class="purchase-line">
+                <td>
+                    <div class="btn-group btn-group-sm mb-2" role="group" aria-label="Product type">
+                        <button class="btn btn-outline-primary product-mode-btn active" type="button" data-mode="restock" aria-pressed="true">Re-stock</button>
+                        <button class="btn btn-outline-primary product-mode-btn" type="button" data-mode="new" aria-pressed="false">New</button>
+                    </div>
+                    <input class="product-mode" type="hidden" name="product_mode[]" value="restock">
+                    <input class="selected-product-id" type="hidden" name="product_id[]">
+                    <div class="restock-fields">
+                        <input class="form-control product-code-input" type="text" list="purchaseProductCodes" maxlength="50" placeholder="Enter product code" autocomplete="off" required aria-label="Existing product code">
+                        <div class="product-match small text-muted mt-1" aria-live="polite"></div>
+                    </div>
+                    <div class="new-fields d-none">
+                        <input class="form-control new-product-name mb-2" type="text" name="new_product_name[]" maxlength="255" placeholder="Product name" aria-label="New product name">
+                        <input class="form-control new-product-code" type="text" name="new_product_code[]" maxlength="50" placeholder="New product code" aria-label="New product code">
+                    </div>
+                    <div class="row g-1 mt-2">
+                        <div class="col-4"><label class="form-label small mb-1">Reseller markup %</label><input class="form-control form-control-sm reseller-markup" name="reseller_markup_percent[]" type="number" min="0" max="999.99" step="0.01" placeholder="0" required></div>
+                        <div class="col-4"><label class="form-label small mb-1">Retail markup %</label><input class="form-control form-control-sm sell-markup" name="sell_markup_percent[]" type="number" min="0" max="999.99" step="0.01" placeholder="20" required></div>
+                        <div class="col-4"><label class="form-label small mb-1">Site discount %</label><input class="form-control form-control-sm discount-percent" name="discount_percent[]" type="number" min="0" max="99.99" step="0.01" placeholder="0" required></div>
+                    </div>
+                </td>
+                <td class="current-stock text-muted">—</td>
+                <td><input class="form-control line-quantity" type="number" name="quantity[]" min="1" step="1" value="1" required></td>
+                <td><input class="form-control line-cost" type="number" name="unit_cost[]" min="0" step="0.01" value="0.00" required></td>
+                <td class="line-total">৳0.00</td>
+                <td><button class="btn btn-sm btn-outline-danger remove-line" type="button" aria-label="Remove item"><i class="bi bi-trash"></i></button></td>
+            </tr>
+        </template>
         <datalist id="purchaseProductCodes">
             <?php foreach ($products as $product): ?>
                 <option value="<?= htmlspecialchars($product['product_code'], ENT_QUOTES, 'UTF-8'); ?>"><?= htmlspecialchars($product['name'], ENT_QUOTES, 'UTF-8'); ?></option>
             <?php endforeach; ?>
         </datalist>
-    <?php elseif ($active_tab === 'suppliers'): ?>
+    <?php endif; ?>
+
+    <?php if ($active_tab === 'suppliers'): ?>
         <div class="row g-3">
-            <div class="col-lg-4"><form method="post" class="card shadow-sm"><div class="card-header fw-semibold">Add supplier</div><div class="card-body">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>"><input type="hidden" name="action" value="add_supplier">
-                <label class="form-label" for="supplierName">Supplier name</label><input class="form-control mb-3" id="supplierName" name="name" maxlength="180" required>
-                <label class="form-label" for="supplierPhone">Phone</label><input class="form-control mb-3" id="supplierPhone" name="phone" maxlength="40">
-                <label class="form-label" for="supplierEmail">Email</label><input class="form-control mb-3" id="supplierEmail" name="email" type="email" maxlength="191">
-                <label class="form-label" for="supplierAddress">Address</label><textarea class="form-control" id="supplierAddress" name="address" rows="3" maxlength="5000"></textarea>
-            </div><div class="card-footer text-end"><button class="btn btn-success" type="submit">Save supplier</button></div></form></div>
-            <div class="col-lg-8"><div class="card shadow-sm"><div class="card-header fw-semibold">Supplier accounts</div><div class="table-responsive"><table class="table align-middle mb-0">
-                <thead class="table-light"><tr><th>Supplier</th><th>Contact</th><th>Purchases</th><th>Paid</th><th>Balance</th><th>Status</th><th></th></tr></thead><tbody>
-                <?php foreach ($suppliers as $supplier): $balance = (float)$supplier['total_purchase'] - (float)$supplier['total_return'] - (float)$supplier['total_paid']; ?>
-                    <tr><td class="fw-semibold"><?= htmlspecialchars($supplier['name'], ENT_QUOTES, 'UTF-8'); ?></td><td><?= htmlspecialchars(trim(($supplier['phone'] ?? '') . (!empty($supplier['email']) ? ' · ' . $supplier['email'] : '')) ?: '—', ENT_QUOTES, 'UTF-8'); ?></td>
-                    <td>৳<?= number_format((float)$supplier['total_purchase'], 2); ?></td><td>৳<?= number_format((float)$supplier['total_paid'], 2); ?></td>
-                    <td class="<?= $balance > 0 ? 'text-danger' : 'text-success'; ?>">৳<?= number_format(abs($balance), 2); ?> <?= $balance > 0 ? 'due' : ($balance < 0 ? 'credit' : 'settled'); ?></td>
-                    <td><span class="badge text-bg-<?= $supplier['status'] === 'active' ? 'success' : 'secondary'; ?>"><?= htmlspecialchars(ucfirst($supplier['status']), ENT_QUOTES, 'UTF-8'); ?></span></td>
-                    <td><form method="post"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>"><input type="hidden" name="action" value="toggle_supplier"><input type="hidden" name="supplier_id" value="<?= (int)$supplier['id']; ?>"><button class="btn btn-sm btn-outline-secondary"><?= $supplier['status'] === 'active' ? 'Deactivate' : 'Activate'; ?></button></form></td></tr>
-                <?php endforeach; ?>
-                <?php if (!$suppliers): ?><tr><td colspan="7" class="text-center text-muted py-4">No suppliers saved.</td></tr><?php endif; ?>
-                </tbody></table></div></div></div>
+            <div class="col-12">
+                <div class="card shadow-sm">
+                    <div class="card-header fw-semibold">Supplier accounts</div>
+                    <div class="table-responsive">
+                        <table class="table align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Supplier</th>
+                                    <th>Contact</th>
+                                    <th>Purchases</th>
+                                    <th>Paid</th>
+                                    <th>Balance</th>
+                                    <th>Status</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($suppliers as $supplier): $balance = (float)$supplier['total_purchase'] - (float)$supplier['total_return'] - (float)$supplier['total_paid']; ?>
+                                    <tr>
+                                        <td class="fw-semibold"><?= htmlspecialchars($supplier['name'], ENT_QUOTES, 'UTF-8'); ?></td>
+                                        <td><?= htmlspecialchars(trim(($supplier['phone'] ?? '') . (!empty($supplier['email']) ? ' · ' . $supplier['email'] : '')) ?: '—', ENT_QUOTES, 'UTF-8'); ?></td>
+                                        <td>৳<?= number_format((float)$supplier['total_purchase'], 2); ?></td>
+                                        <td>৳<?= number_format((float)$supplier['total_paid'], 2); ?></td>
+                                        <td class="<?= $balance > 0 ? 'text-danger' : 'text-success'; ?>">৳<?= number_format(abs($balance), 2); ?> <?= $balance > 0 ? 'due' : ($balance < 0 ? 'credit' : 'settled'); ?></td>
+                                        <td><span class="badge text-bg-<?= $supplier['status'] === 'active' ? 'success' : 'secondary'; ?>"><?= htmlspecialchars(ucfirst($supplier['status']), ENT_QUOTES, 'UTF-8'); ?></span></td>
+                                        <td class="text-end text-nowrap">
+                                            <form method="post" class="d-inline"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>"><input type="hidden" name="action" value="toggle_supplier"><input type="hidden" name="supplier_id" value="<?= (int)$supplier['id']; ?>"><button class="btn btn-sm btn-outline-secondary" type="submit"><?= $supplier['status'] === 'active' ? 'Deactivate' : 'Activate'; ?></button></form>
+                                            <?php if ($can_delete_suppliers): ?>
+                                                <form method="post" class="d-inline" onsubmit="return confirm('Delete this supplier? Historical purchases will remain available.');"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>"><input type="hidden" name="action" value="delete_supplier"><input type="hidden" name="supplier_id" value="<?= (int)$supplier['id']; ?>"><button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Delete supplier"><i class="bi bi-trash"></i></button></form>
+                                            <?php endif; ?>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                                <?php if (!$suppliers): ?><tr>
+                                        <td colspan="7" class="text-center text-muted py-4">No suppliers saved.</td>
+                                    </tr><?php endif; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="modal fade" id="addSupplierModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog">
+                <div class="modal-content">
+                    <form method="post"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>"><input type="hidden" name="action" value="add_supplier">
+                        <div class="modal-header">
+                            <h2 class="modal-title h5">Add supplier</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                        </div>
+                        <div class="modal-body">
+                            <label class="form-label" for="supplierName">Supplier name</label><input class="form-control mb-3" id="supplierName" name="name" maxlength="180" required>
+                            <label class="form-label" for="supplierPhone">Phone</label><input class="form-control mb-3" id="supplierPhone" name="phone" maxlength="40">
+                            <label class="form-label" for="supplierEmail">Email</label><input class="form-control mb-3" id="supplierEmail" name="email" type="email" maxlength="191">
+                            <label class="form-label" for="supplierAddress">Address</label><textarea class="form-control" id="supplierAddress" name="address" rows="3" maxlength="5000"></textarea>
+                        </div>
+                        <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-success" type="submit">Save supplier</button></div>
+                    </form>
+                </div>
+            </div>
         </div>
     <?php else: ?>
-        <form method="get" class="row g-2 mb-3"><input type="hidden" name="tab" value="purchases"><div class="col"><label class="visually-hidden" for="purchaseSearch">Search purchases</label><input class="form-control" id="purchaseSearch" name="search" value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8'); ?>" placeholder="Search purchase code, supplier invoice or supplier"></div><div class="col-auto"><button class="btn btn-outline-success">Search</button></div></form>
-        <div class="card shadow-sm"><div class="table-responsive"><table class="table align-middle mb-0">
-            <thead class="table-light"><tr><th>Purchase</th><th>Supplier</th><th>Date</th><th>Total</th><th>Paid</th><th>Returns</th><th>Balance</th><th></th></tr></thead><tbody>
-            <?php foreach ($purchases as $purchase): $balance = (float)$purchase['total_amount'] - (float)$purchase['paid_total'] - (float)$purchase['return_total']; ?>
-                <tr><td><div class="fw-semibold"><?= htmlspecialchars($purchase['purchase_code'], ENT_QUOTES, 'UTF-8'); ?></div><small class="text-muted"><?= htmlspecialchars($purchase['supplier_invoice'], ENT_QUOTES, 'UTF-8'); ?></small></td>
-                <td><?= htmlspecialchars($purchase['supplier_name'], ENT_QUOTES, 'UTF-8'); ?></td><td><?= date('d M Y', strtotime($purchase['purchase_date'])); ?></td>
-                <td>৳<?= number_format((float)$purchase['total_amount'], 2); ?></td><td>৳<?= number_format((float)$purchase['paid_total'], 2); ?></td><td>৳<?= number_format((float)$purchase['return_total'], 2); ?></td>
-                <td class="<?= $balance > 0 ? 'text-danger' : 'text-success'; ?>">৳<?= number_format(abs($balance), 2); ?> <?= $balance > 0 ? 'due' : ($balance < 0 ? 'credit' : 'paid'); ?></td>
-                <td><a class="btn btn-sm btn-outline-primary" href="purchase_details.php?id=<?= (int)$purchase['id']; ?>">Details</a></td></tr>
-            <?php endforeach; ?>
-            <?php if (!$purchases): ?><tr><td colspan="8" class="text-center text-muted py-4">No purchases found.</td></tr><?php endif; ?>
-            </tbody></table></div></div>
+        <form method="get" class="row g-2 mb-3"><input type="hidden" name="tab" value="purchases">
+            <div class="col"><label class="visually-hidden" for="purchaseSearch">Search purchases</label><input class="form-control" id="purchaseSearch" name="search" value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8'); ?>" placeholder="Search purchase code, supplier invoice or supplier"></div>
+            <div class="col-auto"><button class="btn btn-outline-success">Search</button></div>
+        </form>
+        <div class="card shadow-sm">
+            <div class="table-responsive">
+                <table class="table align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Purchase</th>
+                            <th>Supplier</th>
+                            <th>Date</th>
+                            <th>Total</th>
+                            <th>Paid</th>
+                            <th>Returns</th>
+                            <th>Balance</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($purchases as $purchase): $balance = (float)$purchase['total_amount'] - (float)$purchase['paid_total'] - (float)$purchase['return_total']; ?>
+                            <tr>
+                                <td>
+                                    <div class="fw-semibold"><?= htmlspecialchars($purchase['purchase_code'], ENT_QUOTES, 'UTF-8'); ?></div><small class="text-muted"><?= htmlspecialchars($purchase['supplier_invoice'], ENT_QUOTES, 'UTF-8'); ?></small>
+                                </td>
+                                <td><?= htmlspecialchars($purchase['supplier_name'], ENT_QUOTES, 'UTF-8'); ?></td>
+                                <td><?= date('d M Y', strtotime($purchase['purchase_date'])); ?></td>
+                                <td>৳<?= number_format((float)$purchase['total_amount'], 2); ?></td>
+                                <td>৳<?= number_format((float)$purchase['paid_total'], 2); ?></td>
+                                <td>৳<?= number_format((float)$purchase['return_total'], 2); ?></td>
+                                <td class="<?= $balance > 0 ? 'text-danger' : 'text-success'; ?>">৳<?= number_format(abs($balance), 2); ?> <?= $balance > 0 ? 'due' : ($balance < 0 ? 'credit' : 'paid'); ?></td>
+                                <td><a class="btn btn-sm btn-outline-primary" href="purchase_details.php?id=<?= (int)$purchase['id']; ?>">Details</a></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        <?php if (!$purchases): ?><tr>
+                                <td colspan="8" class="text-center text-muted py-4">No purchases found.</td>
+                            </tr><?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
     <?php endif; ?>
 </div>
-<?php if ($active_tab === 'new'): ?>
-<script>
-(() => {
-    const body = document.getElementById('purchaseLineRows');
-    const template = document.getElementById('purchaseLineTemplate');
-    const form = body.closest('form');
-    const products = <?= json_encode($product_lookup, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT); ?>;
-    const money = value => `৳${Number(value || 0).toFixed(2)}`;
-    const findProduct = code => products.find(product =>
-        product.product_code.trim().toLocaleLowerCase() === code.trim().toLocaleLowerCase()
-    );
-    const updateProduct = (row, setDefaultCost = false) => {
-        const mode = row.querySelector('.product-mode').value;
-        const productId = row.querySelector('.selected-product-id');
-        const stockCell = row.querySelector('.current-stock');
-        const match = row.querySelector('.product-match');
-        productId.value = '';
-        if (mode === 'restock') {
-            const codeInput = row.querySelector('.product-code-input');
-            const product = findProduct(codeInput.value);
-            codeInput.setCustomValidity(codeInput.value.trim() && !product ? 'No product found with this code.' : '');
-            if (product) {
-                productId.value = product.id;
-                stockCell.textContent = product.stock;
-                match.textContent = `${product.name}${product.size ? ` · ${product.size}` : ''}`;
-                match.classList.remove('text-danger');
-                if (setDefaultCost) {
-                    row.querySelector('.line-cost').value = Number(product.purchase_price).toFixed(2);
-                    row.querySelector('.reseller-markup').value = Number(product.reseller_markup_percent).toFixed(2);
-                    row.querySelector('.sell-markup').value = Number(product.sell_markup_percent).toFixed(2);
-                    row.querySelector('.discount-percent').value = Number(product.discount_percent).toFixed(2);
+<?php if ($open_supplier_modal): ?>
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('addSupplierModal')).show();
+        });
+    </script>
+<?php endif; ?>
+<?php if ($active_tab !== 'suppliers'): ?>
+    <script>
+        (() => {
+            const body = document.getElementById('purchaseLineRows');
+            const template = document.getElementById('purchaseLineTemplate');
+            const form = body.closest('form');
+            const products = <?= json_encode($product_lookup, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT); ?>;
+            const money = value => `৳${Number(value || 0).toFixed(2)}`;
+            const findProduct = code => products.find(product =>
+                product.product_code.trim().toLocaleLowerCase() === code.trim().toLocaleLowerCase()
+            );
+            const updateProduct = (row, setDefaultCost = false) => {
+                const mode = row.querySelector('.product-mode').value;
+                const productId = row.querySelector('.selected-product-id');
+                const stockCell = row.querySelector('.current-stock');
+                const match = row.querySelector('.product-match');
+                productId.value = '';
+                if (mode === 'restock') {
+                    const codeInput = row.querySelector('.product-code-input');
+                    const product = findProduct(codeInput.value);
+                    codeInput.setCustomValidity(codeInput.value.trim() && !product ? 'No product found with this code.' : '');
+                    if (product) {
+                        productId.value = product.id;
+                        stockCell.textContent = product.stock;
+                        match.textContent = `${product.name}${product.size ? ` · ${product.size}` : ''}`;
+                        match.classList.remove('text-danger');
+                        if (setDefaultCost) {
+                            row.querySelector('.line-cost').value = Number(product.purchase_price).toFixed(2);
+                            row.querySelector('.reseller-markup').value = Number(product.reseller_markup_percent).toFixed(2);
+                            row.querySelector('.sell-markup').value = Number(product.sell_markup_percent).toFixed(2);
+                            row.querySelector('.discount-percent').value = Number(product.discount_percent).toFixed(2);
+                        }
+                    } else {
+                        stockCell.textContent = '—';
+                        match.textContent = codeInput.value.trim() ? 'Product code not found.' : '';
+                        match.classList.toggle('text-danger', Boolean(codeInput.value.trim()));
+                    }
+                } else {
+                    row.querySelector('.product-code-input').setCustomValidity('');
+                    row.querySelector('.product-match').textContent = '';
+                    const name = row.querySelector('.new-product-name').value.trim();
+                    const code = row.querySelector('.new-product-code').value.trim();
+                    stockCell.textContent = name && code ? '0 (new)' : '—';
                 }
-            } else {
-                stockCell.textContent = '—';
-                match.textContent = codeInput.value.trim() ? 'Product code not found.' : '';
-                match.classList.toggle('text-danger', Boolean(codeInput.value.trim()));
-            }
-        } else {
-            row.querySelector('.product-code-input').setCustomValidity('');
-            row.querySelector('.product-match').textContent = '';
-            const name = row.querySelector('.new-product-name').value.trim();
-            const code = row.querySelector('.new-product-code').value.trim();
-            stockCell.textContent = name && code ? '0 (new)' : '—';
-        }
-    };
-    const setMode = (row, mode) => {
-        row.querySelector('.product-mode').value = mode;
-        row.querySelector('.restock-fields').classList.toggle('d-none', mode !== 'restock');
-        row.querySelector('.new-fields').classList.toggle('d-none', mode !== 'new');
-        row.querySelector('.product-code-input').required = mode === 'restock';
-        row.querySelector('.new-product-name').required = mode === 'new';
-        row.querySelector('.new-product-code').required = mode === 'new';
-        row.querySelectorAll('.product-mode-btn').forEach(button => {
-            const active = button.dataset.mode === mode;
-            button.classList.toggle('active', active);
-            button.setAttribute('aria-pressed', active ? 'true' : 'false');
-        });
-        updateProduct(row);
-    };
-    const update = () => {
-        let subtotal = 0;
-        body.querySelectorAll('.purchase-line').forEach(row => {
-            updateProduct(row);
-            const qty = Number(row.querySelector('.line-quantity').value || 0);
-            const cost = Number(row.querySelector('.line-cost').value || 0);
-            const lineTotal = qty * cost;
-            row.querySelector('.line-total').textContent = money(lineTotal);
-            subtotal += lineTotal;
-        });
-        const discount = Number(document.getElementById('discountAmount').value || 0);
-        const extra = Number(document.getElementById('extraCost').value || 0);
-        document.getElementById('purchaseSubtotal').textContent = money(subtotal);
-        document.getElementById('purchaseTotal').textContent = money(subtotal - discount + extra);
-        body.querySelectorAll('.remove-line').forEach(button => { button.disabled = body.querySelectorAll('.purchase-line').length === 1; });
-        const paid = document.getElementById('paidAmount');
-        paid.max = Math.max(0, subtotal - discount + extra).toFixed(2);
-    };
-    document.getElementById('addPurchaseLine').addEventListener('click', () => {
-        body.append(template.content.cloneNode(true));
-        setMode(body.lastElementChild, 'restock');
-        update();
-    });
-    body.addEventListener('input', event => {
-        if (event.target.matches('.product-code-input, .new-product-name, .new-product-code')) {
-            updateProduct(event.target.closest('.purchase-line'), event.target.matches('.product-code-input'));
-        }
-        update();
-    });
-    body.addEventListener('change', update);
-    body.addEventListener('click', event => {
-        const modeButton = event.target.closest('.product-mode-btn');
-        if (modeButton) {
-            setMode(modeButton.closest('.purchase-line'), modeButton.dataset.mode);
+            };
+            const setMode = (row, mode) => {
+                row.querySelector('.product-mode').value = mode;
+                row.querySelector('.restock-fields').classList.toggle('d-none', mode !== 'restock');
+                row.querySelector('.new-fields').classList.toggle('d-none', mode !== 'new');
+                row.querySelector('.product-code-input').required = mode === 'restock';
+                row.querySelector('.new-product-name').required = mode === 'new';
+                row.querySelector('.new-product-code').required = mode === 'new';
+                row.querySelectorAll('.product-mode-btn').forEach(button => {
+                    const active = button.dataset.mode === mode;
+                    button.classList.toggle('active', active);
+                    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+                });
+                updateProduct(row);
+            };
+            const update = () => {
+                let subtotal = 0;
+                body.querySelectorAll('.purchase-line').forEach(row => {
+                    updateProduct(row);
+                    const qty = Number(row.querySelector('.line-quantity').value || 0);
+                    const cost = Number(row.querySelector('.line-cost').value || 0);
+                    const lineTotal = qty * cost;
+                    row.querySelector('.line-total').textContent = money(lineTotal);
+                    subtotal += lineTotal;
+                });
+                const discount = Number(document.getElementById('discountAmount').value || 0);
+                const extra = Number(document.getElementById('extraCost').value || 0);
+                document.getElementById('purchaseSubtotal').textContent = money(subtotal);
+                document.getElementById('purchaseTotal').textContent = money(subtotal - discount + extra);
+                body.querySelectorAll('.remove-line').forEach(button => {
+                    button.disabled = body.querySelectorAll('.purchase-line').length === 1;
+                });
+                const paid = document.getElementById('paidAmount');
+                paid.max = Math.max(0, subtotal - discount + extra).toFixed(2);
+            };
+            document.getElementById('addPurchaseLine').addEventListener('click', () => {
+                body.append(template.content.cloneNode(true));
+                setMode(body.lastElementChild, 'restock');
+                update();
+            });
+            body.addEventListener('input', event => {
+                if (event.target.matches('.product-code-input, .new-product-name, .new-product-code')) {
+                    updateProduct(event.target.closest('.purchase-line'), event.target.matches('.product-code-input'));
+                }
+                update();
+            });
+            body.addEventListener('change', update);
+            body.addEventListener('click', event => {
+                const modeButton = event.target.closest('.product-mode-btn');
+                if (modeButton) {
+                    setMode(modeButton.closest('.purchase-line'), modeButton.dataset.mode);
+                    update();
+                    return;
+                }
+                const button = event.target.closest('.remove-line');
+                if (button && body.querySelectorAll('.purchase-line').length > 1) {
+                    button.closest('tr').remove();
+                    update();
+                }
+            });
+            document.querySelectorAll('.purchase-adjustment').forEach(input => input.addEventListener('input', update));
+            body.querySelectorAll('.purchase-line').forEach(row => setMode(row, row.querySelector('.product-mode').value));
+            const supplierSelect = document.getElementById('supplier');
+            const supplierInvoiceInput = document.getElementById('supplierInvoice');
+            const updateSupplierInvoiceRequirement = () => {
+                supplierInvoiceInput.required = supplierSelect.value !== 'cash_supplier';
+            };
+            supplierSelect.addEventListener('change', updateSupplierInvoiceRequirement);
+            updateSupplierInvoiceRequirement();
+            form.addEventListener('submit', event => {
+                body.querySelectorAll('.purchase-line').forEach(row => updateProduct(row));
+                if (!form.checkValidity()) {
+                    event.preventDefault();
+                    form.reportValidity();
+                }
+            });
             update();
-            return;
-        }
-        const button = event.target.closest('.remove-line');
-        if (button && body.querySelectorAll('.purchase-line').length > 1) {
-            button.closest('tr').remove();
-            update();
-        }
-    });
-    document.querySelectorAll('.purchase-adjustment').forEach(input => input.addEventListener('input', update));
-    body.querySelectorAll('.purchase-line').forEach(row => setMode(row, row.querySelector('.product-mode').value));
-    form.addEventListener('submit', event => {
-        body.querySelectorAll('.purchase-line').forEach(row => updateProduct(row));
-        if (!form.checkValidity()) {
-            event.preventDefault();
-            form.reportValidity();
-        }
-    });
-    update();
-})();
-</script>
+        })();
+        <?php if ($open_purchase_modal): ?>
+            document.addEventListener('DOMContentLoaded', function() {
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('purchaseEntryModal')).show();
+            });
+        <?php endif; ?>
+    </script>
 <?php endif; ?>
 <?php include_once __DIR__ . '/includes/footer.php'; ?>

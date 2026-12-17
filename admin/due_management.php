@@ -337,7 +337,11 @@ include_once 'includes/header.php';
                       <small class="text-muted">(<?= htmlspecialchars($ph['customer_phone']); ?>)</small>
                     <?php endif; ?>
                   </td>
-                  <td class="text-primary small fw-semibold"><?= htmlspecialchars($ph['invoice_no']); ?></td>
+                  <td class="small fw-semibold">
+                    <a class="text-primary text-decoration-none" href="sales_invoices.php?invoice_no=<?= rawurlencode((string)$ph['invoice_no']); ?>">
+                      <?= htmlspecialchars((string)$ph['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>
+                    </a>
+                  </td>
                   <td class="small"><?= htmlspecialchars($ph['note'] ?: '-'); ?></td>
                   <td class="text-end fw-bold text-success">+ <?= number_format((int)round((float)$ph['paid_amount']), 0); ?></td>
                 </tr>

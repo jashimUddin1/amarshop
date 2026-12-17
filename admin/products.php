@@ -1,6 +1,8 @@
 <?php
 require_once 'auth/config.php';
+require_once __DIR__ . '/../core/category_collections.php';
 require_admin();
+ensure_category_collection_column($pdo);
 $csrf_token = csrf_token();
 
 // Only CEO and MD can view Product History.
@@ -277,7 +279,7 @@ include_once 'includes/header.php';
                                 <label class="form-label">Category Name<span class="text-danger">*</span></label>
                                 <select name="category_name" class="form-select step-entry" required>
                                   <?php foreach ($categories as $cat): ?>
-                                    <option value="<?= htmlspecialchars($cat['name']); ?>" <?= ($cat['name'] === $row['category_name']) ? 'selected' : ''; ?>>
+                                    <option value="<?= htmlspecialchars($cat['name'], ENT_QUOTES, 'UTF-8'); ?>" data-collection="<?= htmlspecialchars((string)($cat['collection_slug'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>" <?= ($cat['name'] === $row['category_name']) ? 'selected' : ''; ?>>
                                       <?= htmlspecialchars($cat['name']); ?>
                                     </option>
                                   <?php endforeach; ?>
@@ -471,7 +473,7 @@ include_once 'includes/header.php';
               <select name="category_name" class="form-select step-entry" required>
                 <option value="" selected disabled>Select Category</option>
                 <?php foreach ($categories as $cat): ?>
-                  <option value="<?= htmlspecialchars($cat['name']); ?>" <?= ($selected_category !== 'all' && strcasecmp($selected_category, (string)$cat['name']) === 0) ? 'selected' : ''; ?>>
+                  <option value="<?= htmlspecialchars($cat['name'], ENT_QUOTES, 'UTF-8'); ?>" data-collection="<?= htmlspecialchars((string)($cat['collection_slug'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>" <?= ($selected_category !== 'all' && strcasecmp($selected_category, (string)$cat['name']) === 0) ? 'selected' : ''; ?>>
                     <?= htmlspecialchars($cat['name']); ?>
                   </option>
                 <?php endforeach; ?>
@@ -705,6 +707,21 @@ document.addEventListener('input', function (e) {
 
 // 4. Step-by-step Enter Navigation (Product Code -> Description) & Without Photo Confirmation
 let pendingPhotoSubmitContext = null;
+
+document.querySelectorAll('select[name="category_name"]').forEach(categorySelect => {
+  categorySelect.addEventListener('change', () => {
+    const collectionSelect = categorySelect.form?.querySelector('select[name="collection_name"]');
+    const categoryOption = categorySelect.selectedOptions[0];
+    if (collectionSelect && categoryOption) {
+      collectionSelect.value = categoryOption.dataset.collection || 'none';
+    }
+  });
+});
+
+const addProductCategory = document.querySelector('#addProductForm select[name="category_name"]');
+if (addProductCategory && addProductCategory.value) {
+  addProductCategory.dispatchEvent(new Event('change'));
+}
 
 function formHasMainImage(form) {
   const fileInput = form.querySelector('input[name="main_img"]');

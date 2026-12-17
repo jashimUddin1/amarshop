@@ -112,7 +112,7 @@ include __DIR__ . '/includes/header.php';
 </div>
 
 <?php if ($message !== ''): ?>
-    <div class="alert alert-success"><?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8'); ?></div>
+    <div class="alert alert-success alert-dismissible fade show" role="alert"><?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8'); ?><button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>
 <?php endif; ?>
 
 <div class="card border-0 shadow-sm mb-4">

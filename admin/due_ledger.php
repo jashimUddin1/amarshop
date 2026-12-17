@@ -6,6 +6,7 @@ ensure_sales_return_tables($pdo);
 
 $customer_phone = is_string($_GET['phone'] ?? null) ? trim($_GET['phone']) : '';
 $customer_name = is_string($_GET['name'] ?? null) ? trim($_GET['name']) : '';
+$invoice_sort = is_string($_GET['sort'] ?? null) && $_GET['sort'] === 'asc' ? 'asc' : 'desc';
 if ($customer_phone === '' && $customer_name === '') {
     http_response_code(400);
     exit('A customer is required.');
@@ -58,6 +59,33 @@ if ($display_name === '') {
 $display_phone = $customer_phone !== ''
     ? $customer_phone
     : trim((string)$latest_sale['customer_phone']);
+
+$sale_ids = array_map(static function (array $sale): int {
+    return (int)$sale['id'];
+}, $customer_sales);
+$sale_placeholders = implode(',', array_fill(0, count($sale_ids), '?'));
+$items_stmt = $pdo->prepare("
+    SELECT sale_id, product_name, quantity
+    FROM sale_items
+    WHERE sale_id IN ({$sale_placeholders})
+    ORDER BY id ASC
+");
+$items_stmt->execute($sale_ids);
+$sale_items_map = [];
+foreach ($items_stmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
+    $sale_items_map[(int)$item['sale_id']][] = [
+        'name' => (string)$item['product_name'],
+        'quantity' => (int)$item['quantity'],
+    ];
+}
+
+usort($customer_sales, static function (array $left, array $right) use ($invoice_sort): int {
+    $date_order = strcmp((string)$left['created_at'], (string)$right['created_at']);
+    if ($date_order === 0) {
+        $date_order = (int)$left['id'] <=> (int)$right['id'];
+    }
+    return $invoice_sort === 'desc' ? -$date_order : $date_order;
+});
 
 $payment_stmt = $pdo->prepare("
     SELECT dp.*, s.invoice_no
@@ -136,6 +164,16 @@ usort($events, static function (array $left, array $right): int {
     $type_order = $left['order'] <=> $right['order'];
     return $type_order !== 0 ? $type_order : $left['sequence'] <=> $right['sequence'];
 });
+$running_balance = 0.0;
+foreach ($events as &$event) {
+    $running_balance += $event['debit'] - $event['credit'];
+    $event['balance'] = $running_balance;
+}
+unset($event);
+$events = $invoice_sort === 'desc' ? array_reverse($events) : $events;
+$customer_ledger_url = 'due_ledger.php?' . ($display_phone !== ''
+    ? 'phone=' . rawurlencode($display_phone)
+    : 'name=' . rawurlencode($display_name));
 
 $page_title = 'Customer Baki Khata';
 $current_page = 'baki_list';
@@ -152,6 +190,13 @@ include_once 'includes/header.php';
 .due-ledger-table th,
 .due-ledger-table td {
   border-color: var(--bs-border-color);
+}
+.due-invoice-table:not(.show-date-column) [data-column="date"],
+.due-invoice-table:not(.show-time-column) [data-column="time"],
+.due-invoice-table:not(.show-items-column) [data-column="items"],
+.due-invoice-table:not(.show-total-column) [data-column="total"],
+.due-invoice-table:not(.show-paid-column) [data-column="paid"] {
+  display: none;
 }
 </style>
 
@@ -185,21 +230,72 @@ include_once 'includes/header.php';
 
   <?php if ($customer_sales): ?>
     <div class="card border-0 shadow-sm mb-3">
-      <div class="card-header fw-semibold"><i class="bi bi-receipt"></i> Customer Invoices</div>
+      <div class="card-header fw-semibold d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span><i class="bi bi-receipt"></i> Customer Invoices</span>
+        <div class="d-flex align-items-center gap-2">
+          <div class="dropdown">
+            <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
+              <i class="bi bi-layout-three-columns me-1"></i> Columns
+            </button>
+            <ul class="dropdown-menu dropdown-menu-end">
+              <?php foreach (['date' => 'Date', 'time' => 'Time', 'items' => 'Items', 'total' => 'Total', 'paid' => 'Paid'] as $column_key => $column_label): ?>
+                <li>
+                  <label class="dropdown-item d-flex align-items-center gap-2" for="dueInvoiceColumn<?= ucfirst($column_key); ?>">
+                    <input class="form-check-input m-0 due-invoice-column-toggle" type="checkbox" id="dueInvoiceColumn<?= ucfirst($column_key); ?>" data-invoice-column-toggle="<?= $column_key; ?>">
+                    <?= htmlspecialchars($column_label, ENT_QUOTES, 'UTF-8'); ?>
+                  </label>
+                </li>
+              <?php endforeach; ?>
+            </ul>
+          </div>
+          <div class="dropdown">
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Customer options" title="Customer options">
+              <i class="bi bi-three-dots-vertical"></i>
+            </button>
+            <ul class="dropdown-menu dropdown-menu-end">
+              <li><button type="button" class="dropdown-item" id="copyCustomerName"><i class="bi bi-copy me-2"></i>Copy customer name</button></li>
+            </ul>
+          </div>
+          <div class="dropdown">
+            <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
+              <i class="bi bi-sort-down me-1"></i><?= $invoice_sort === 'desc' ? 'Newest first' : 'Oldest first'; ?>
+            </button>
+            <ul class="dropdown-menu dropdown-menu-end">
+              <li><a class="dropdown-item <?= $invoice_sort === 'desc' ? 'active' : ''; ?>" href="<?= htmlspecialchars($customer_ledger_url . '&sort=desc', ENT_QUOTES, 'UTF-8'); ?>">Newest first</a></li>
+              <li><a class="dropdown-item <?= $invoice_sort === 'asc' ? 'active' : ''; ?>" href="<?= htmlspecialchars($customer_ledger_url . '&sort=asc', ENT_QUOTES, 'UTF-8'); ?>">Oldest first</a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
       <div class="table-responsive">
-        <table class="table table-sm table-hover align-middle mb-0">
-          <thead><tr><th>Invoice</th><th>Date</th><th class="text-end">Due</th><th class="text-end">Actions</th></tr></thead>
+        <table class="table table-sm table-hover align-middle mb-0 due-invoice-table" id="dueInvoiceTable">
+          <thead><tr><th>Invoice</th><th data-column="date">Date</th><th data-column="time">Time</th><th class="text-center" data-column="items">Items</th><th class="text-end" data-column="total">Total</th><th class="text-end" data-column="paid">Paid</th><th class="text-end">Due</th><th class="text-end">Actions</th></tr></thead>
           <tbody>
-            <?php foreach (array_reverse($customer_sales) as $sale): ?>
+            <?php foreach ($customer_sales as $sale): ?>
               <?php
                 $return_url = 'sale_returns.php?sale_id=' . (int)$sale['id'];
                 $return_url .= $display_phone !== ''
                     ? '&ledger_phone=' . rawurlencode($display_phone)
                     : '&ledger_name=' . rawurlencode($display_name);
+                $sale_items = $sale_items_map[(int)$sale['id']] ?? [];
+                $sale_items_payload = htmlspecialchars(json_encode($sale_items), ENT_QUOTES, 'UTF-8');
+                $sale_item_quantity = array_sum(array_column($sale_items, 'quantity'));
               ?>
               <tr>
                 <td class="fw-semibold text-primary"><?= htmlspecialchars((string)$sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?></td>
-                <td class="small text-muted"><?= date('d M Y, h:i A', strtotime((string)$sale['created_at'])); ?></td>
+                <td class="small text-muted text-nowrap" data-column="date"><?= date('d M Y', strtotime((string)$sale['created_at'])); ?></td>
+                <td class="small text-muted text-nowrap" data-column="time"><?= date('h:i A', strtotime((string)$sale['created_at'])); ?></td>
+                <td class="text-center" data-column="items">
+                  <?php if ($sale_items): ?>
+                    <button type="button" class="btn btn-sm p-0" onclick="openLedgerInvoiceItems(this)" data-items="<?= $sale_items_payload; ?>" aria-label="Show items for invoice <?= htmlspecialchars((string)$sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" title="Show invoice items">
+                      <span class="badge bg-secondary"><?= (int)$sale_item_quantity; ?></span>
+                    </button>
+                  <?php else: ?>
+                    <span class="badge bg-secondary">0</span>
+                  <?php endif; ?>
+                </td>
+                <td class="text-end fw-semibold" data-column="total">৳<?= number_format((float)$sale['grand_total'], 0); ?></td>
+                <td class="text-end text-success fw-semibold" data-column="paid">৳<?= number_format((float)$sale['paid_amount'], 0); ?></td>
                 <td class="text-end fw-bold text-danger">৳<?= number_format((float)$sale['due_amount'], 0); ?></td>
                 <td class="text-end text-nowrap">
                   <?php if ((float)$sale['due_amount'] > 0): ?>
@@ -213,9 +309,14 @@ include_once 'includes/header.php';
                       onclick="openCollectModal(this)"
                     ><i class="bi bi-cash-coin"></i> Collect Due</button>
                   <?php endif; ?>
-                  <a class="btn btn-sm btn-outline-danger" href="<?= htmlspecialchars($return_url, ENT_QUOTES, 'UTF-8'); ?>">
-                    <i class="bi bi-arrow-counterclockwise"></i> Product Return
-                  </a>
+                  <div class="dropdown d-inline-block">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown" aria-expanded="false" aria-label="More actions for invoice <?= htmlspecialchars((string)$sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" title="More actions">
+                      <i class="bi bi-three-dots-vertical"></i>
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end">
+                      <li><a class="dropdown-item text-danger" href="<?= htmlspecialchars($return_url, ENT_QUOTES, 'UTF-8'); ?>"><i class="bi bi-arrow-counterclockwise me-2"></i>Return</a></li>
+                    </ul>
+                  </div>
                 </td>
               </tr>
             <?php endforeach; ?>
@@ -233,15 +334,13 @@ include_once 'includes/header.php';
           <tr><th>Date</th><th>Details</th><th class="text-end">Debit</th><th class="text-end">Credit</th><th class="text-end">Balance</th></tr>
         </thead>
         <tbody>
-          <?php $running_balance = 0.0; ?>
           <?php foreach ($events as $event): ?>
-            <?php $running_balance += $event['debit'] - $event['credit']; ?>
             <tr>
               <td class="text-nowrap small"><?= date('d/m/Y', strtotime($event['date'])); ?><br><span class="text-muted"><?= date('h:i A', strtotime($event['date'])); ?></span></td>
               <td><?= htmlspecialchars($event['description'], ENT_QUOTES, 'UTF-8'); ?></td>
               <td class="text-end"><?= $event['debit'] > 0 ? number_format($event['debit'], 0) : '—'; ?></td>
               <td class="text-end text-success"><?= $event['credit'] > 0 ? number_format($event['credit'], 0) : '—'; ?></td>
-              <td class="text-end fw-semibold <?= $running_balance > 0 ? 'text-danger' : 'text-success'; ?>"><?= number_format($running_balance, 0); ?></td>
+              <td class="text-end fw-semibold <?= $event['balance'] > 0 ? 'text-danger' : 'text-success'; ?>"><?= number_format($event['balance'], 0); ?></td>
             </tr>
           <?php endforeach; ?>
         </tbody>
@@ -252,6 +351,20 @@ include_once 'includes/header.php';
           </tr>
         </tfoot>
       </table>
+    </div>
+  </div>
+</div>
+
+<div class="modal fade" id="ledgerInvoiceItemsModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5">Invoice Items</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <ul class="list-group list-group-flush" id="ledgerInvoiceItemsList"></ul>
+      </div>
     </div>
   </div>
 </div>
@@ -293,6 +406,60 @@ include_once 'includes/header.php';
 </div>
 
 <script>
+const dueInvoiceTable = document.getElementById('dueInvoiceTable');
+const dueInvoiceColumnToggles = document.querySelectorAll('.due-invoice-column-toggle');
+const dueInvoiceColumns = ['date', 'time', 'items', 'total', 'paid'];
+
+dueInvoiceColumns.forEach(column => {
+  const savedVisibility = localStorage.getItem(`amarshop_due_invoice_${column}_visible`);
+  const visible = savedVisibility === null || savedVisibility === 'true';
+  dueInvoiceTable.classList.toggle(`show-${column}-column`, visible);
+  dueInvoiceColumnToggles.forEach(toggle => {
+    if (toggle.dataset.invoiceColumnToggle === column) {
+      toggle.checked = visible;
+    }
+  });
+});
+
+dueInvoiceColumnToggles.forEach(toggle => {
+  toggle.addEventListener('change', () => {
+    const column = toggle.dataset.invoiceColumnToggle;
+    const visible = toggle.checked;
+    dueInvoiceTable.classList.toggle(`show-${column}-column`, visible);
+    localStorage.setItem(`amarshop_due_invoice_${column}_visible`, String(visible));
+  });
+});
+
+function openLedgerInvoiceItems(button) {
+  const items = JSON.parse(button.dataset.items || '[]');
+  const list = document.getElementById('ledgerInvoiceItemsList');
+  list.replaceChildren();
+  items.forEach(item => {
+    const row = document.createElement('li');
+    row.className = 'list-group-item d-flex justify-content-between gap-3';
+    const name = document.createElement('span');
+    name.textContent = item.name;
+    const quantity = document.createElement('span');
+    quantity.className = 'badge bg-secondary rounded-pill';
+    quantity.textContent = item.quantity;
+    row.append(name, quantity);
+    list.appendChild(row);
+  });
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('ledgerInvoiceItemsModal')).show();
+}
+
+document.getElementById('copyCustomerName')?.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(<?= json_encode($display_name, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>);
+    if (typeof showAdminActionToast === 'function') {
+      showAdminActionToast('Customer name copied.');
+    }
+  } catch (error) {
+    console.error('Could not copy customer name:', error);
+    alert('Could not copy the customer name. Please copy it manually.');
+  }
+});
+
 function openCollectModal(button) {
   document.getElementById('modalSaleId').value = button.dataset.saleId;
   document.getElementById('modalDueCustomer').textContent = button.dataset.customerName;

@@ -100,7 +100,7 @@ include_once 'includes/header.php';
 </div>
 <div class="overflow-y-auto px-2 pb-3">
     <?php if ($message !== ''): ?>
-        <div class="alert alert-<?= htmlspecialchars($message_type, ENT_QUOTES, 'UTF-8'); ?>" role="alert"><?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8'); ?></div>
+        <div class="alert alert-<?= htmlspecialchars($message_type, ENT_QUOTES, 'UTF-8'); ?> alert-dismissible fade show" role="alert"><?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8'); ?><button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>
     <?php endif; ?>
     <div class="card shadow-sm">
         <div class="table-responsive">

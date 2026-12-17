@@ -1,5 +1,31 @@
 <?php
 
+function purchase_cash_supplier_email(): string
+{
+    return 'cash-supplier@system.invalid';
+}
+
+function ensure_cash_supplier(PDO $pdo): int
+{
+    $supplier_lookup = $pdo->prepare('SELECT id, status FROM suppliers WHERE email = :email LIMIT 1 FOR UPDATE');
+    $supplier_lookup->execute([':email' => purchase_cash_supplier_email()]);
+    $supplier = $supplier_lookup->fetch(PDO::FETCH_ASSOC);
+    if ($supplier) {
+        if ($supplier['status'] !== 'active') {
+            $activate_supplier = $pdo->prepare("UPDATE suppliers SET status = 'active' WHERE id = :id");
+            $activate_supplier->execute([':id' => (int)$supplier['id']]);
+        }
+        return (int)$supplier['id'];
+    }
+
+    $insert_supplier = $pdo->prepare("
+        INSERT INTO suppliers (name, phone, email, address)
+        VALUES ('Cash Supplier (No Name)', '', :email, NULL)
+    ");
+    $insert_supplier->execute([':email' => purchase_cash_supplier_email()]);
+    return (int)$pdo->lastInsertId();
+}
+
 function ensure_purchase_tables(PDO $pdo): void
 {
     $pdo->exec("

@@ -1,12 +1,15 @@
 <?php
 require_once '../auth/config.php';
+require_once __DIR__ . '/../../core/category_collections.php';
 require_admin();
+ensure_category_collection_column($pdo);
 header('Content-Type: application/json');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $id            = $_POST['category_id'] ?? '';
     $category_name = trim($_POST['category_name'] ?? '');
     $sub_category  = trim($_POST['sub_category'] ?? '');
+    $collection_slug = trim((string)($_POST['collection_slug'] ?? ''));
 
     if (empty($id) || empty($category_name)) {
         echo json_encode(['status' => 'error', 'message' => 'Category name and ID are required.']);
@@ -14,6 +17,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     try {
+        if ($collection_slug !== '') {
+            $collection_check = $pdo->prepare('SELECT COUNT(*) FROM collections WHERE slug = :slug');
+            $collection_check->execute([':slug' => $collection_slug]);
+            if ((int)$collection_check->fetchColumn() !== 1) {
+                echo json_encode(['status' => 'error', 'message' => 'Choose a valid collection.']);
+                exit();
+            }
+        }
         // ১. নিজের আইডি ছাড়া অন্য কোথাও একই নাম আছে কিনা চেক করা
         $checkStmt = $pdo->prepare("SELECT id FROM categories WHERE LOWER(name) = LOWER(:name) AND id != :id");
         $checkStmt->execute([
@@ -27,10 +38,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // বর্তমান ক্যাটাগরির ডাটা তুলে আনা (পুরনো ছবি ডিলিট/রাখার জন্য)
-        $currentStmt = $pdo->prepare("SELECT category_photo FROM categories WHERE id = :id");
+        $currentStmt = $pdo->prepare("SELECT name, category_photo FROM categories WHERE id = :id");
         $currentStmt->execute([':id' => $id]);
         $current_cat = $currentStmt->fetch(PDO::FETCH_ASSOC);
-
+        if (!$current_cat) {
+            echo json_encode(['status' => 'error', 'message' => 'Category not found.']);
+            exit();
+        }
         $photo_name = $current_cat['category_photo'] ?? null;
 
         // ২. নতুন ছবি সিলেক্ট করা হলে তা আপলোড করা
@@ -72,17 +86,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // ৩. ডাটাবেজ আপডেট করা
-        $stmt = $pdo->prepare("UPDATE categories SET name = :name, sub_category = :sub_category, category_photo = :photo WHERE id = :id");
+        $pdo->beginTransaction();
+        $stmt = $pdo->prepare("UPDATE categories SET name = :name, sub_category = :sub_category, category_photo = :photo, collection_slug = :collection_slug WHERE id = :id");
         $stmt->execute([
-            ':name'         => $category_name,
-            ':sub_category'  => $sub_category,
-            ':photo'        => $photo_name,
-            ':id'           => $id
+            ':name' => $category_name,
+            ':sub_category' => $sub_category,
+            ':photo' => $photo_name,
+            ':collection_slug' => $collection_slug,
+            ':id' => $id,
         ]);
+        $update_products = $pdo->prepare("
+            UPDATE products
+            SET category_name = :new_name, collection_name = :collection_slug
+            WHERE LOWER(TRIM(category_name)) = LOWER(TRIM(:old_name))
+        ");
+        $update_products->execute([
+            ':new_name' => $category_name,
+            ':collection_slug' => $collection_slug,
+            ':old_name' => (string)$current_cat['name'],
+        ]);
+        $pdo->commit();
 
         $_SESSION['success'] = "Category updated successfully!";
         echo json_encode(['status' => 'success', 'message' => 'Category updated successfully!']);
-    } catch (PDOException $e) {
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         echo json_encode(['status' => 'error', 'message' => 'Database Error: ' . $e->getMessage()]);
     }
 }

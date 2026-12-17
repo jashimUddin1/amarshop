@@ -178,7 +178,7 @@ include_once __DIR__ . '/includes/header.php';
 ?>
 <div class="d-flex justify-content-between align-items-center px-2 py-3"><div><h1 class="h4 fw-bold mb-1">Bag #<?= str_pad((string)$bag_id, 2, '0', STR_PAD_LEFT); ?></h1><div class="text-muted"><?= htmlspecialchars($bag['bag_name'] . ' · ' . $bag['zone'], ENT_QUOTES, 'UTF-8'); ?></div></div><a class="btn btn-outline-secondary" href="assign.php?tab=bags">Back to bags</a></div>
 <div class="overflow-y-auto px-2 pb-3">
-    <?php if ($notice): ?><div class="alert alert-<?= htmlspecialchars($notice['type'], ENT_QUOTES, 'UTF-8'); ?>"><?= htmlspecialchars($notice['message'], ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
+    <?php if ($notice): ?><div class="alert alert-<?= htmlspecialchars($notice['type'], ENT_QUOTES, 'UTF-8'); ?> alert-dismissible fade show" role="alert"><?= htmlspecialchars($notice['message'], ENT_QUOTES, 'UTF-8'); ?><button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div><?php endif; ?>
     <div class="card mb-3"><div class="card-body d-flex flex-wrap gap-4">
         <div><span class="text-muted">Status</span><div class="fw-semibold"><?= htmlspecialchars(ucfirst($bag['status']) . ((int)$bag['return_submitted'] ? ' · Rider submitted' : ''), ENT_QUOTES, 'UTF-8'); ?></div></div>
         <div><span class="text-muted">Zone</span><div class="fw-semibold"><?= htmlspecialchars($bag['zone'], ENT_QUOTES, 'UTF-8'); ?></div></div>

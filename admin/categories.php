@@ -1,12 +1,15 @@
 <?php //admin/categories.php
 require_once 'auth/config.php';
+require_once __DIR__ . '/../core/category_collections.php';
 require_admin();
+ensure_category_collection_column($pdo);
 
 $page_title = "Manage Categories";
 $current_page = "category";
 
 $categories_stmt = $pdo->query("SELECT * FROM categories ORDER BY id ASC");
 $categories = $categories_stmt->fetchAll(PDO::FETCH_ASSOC);
+$collections = $pdo->query("SELECT title, slug FROM collections ORDER BY title")->fetchAll(PDO::FETCH_ASSOC);
 
 include_once 'includes/header.php';
 ?>
@@ -47,7 +50,8 @@ include_once 'includes/header.php';
       <table class="table table-hover align-middle mb-0">
         <thead class="table-success position-sticky top-0 z-2">
           <tr>
-            <th class="bg-success text-white">ID</th>
+            <th class="bg-success text-white">S.N.</th>
+            <!-- <th class="bg-success text-white">ID</th> -->
             <th class="bg-success text-white">Photo</th>
             <th class="bg-success text-white">Category Name</th>
             <th class="bg-success text-white">Sub Category / Info</th>
@@ -56,14 +60,15 @@ include_once 'includes/header.php';
         </thead>
         <tbody>
           <?php if (!empty($categories)): ?>
-          <?php foreach ($categories as $cat): ?>
+          <?php foreach ($categories as $serial_number => $cat): ?>
             <?php
               $isDefault = (int)($cat['is_default'] ?? 0) === 1;
               $search_text = implode(' ', [$cat['id'], $cat['name'] ?? '', $cat['sub_category'] ?? '']);
               $cat_url = 'category_details.php?category=' . urlencode(strtolower(trim($cat['name'])));
             ?>
             <tr id="category-row-<?= $cat['id']; ?>" data-search="<?= htmlspecialchars($search_text, ENT_QUOTES); ?>">
-              <td><?= $cat['id']; ?></td>
+              <td><?= $serial_number + 1; ?></td>
+              <!-- <td><?= $cat['id']; ?></td> -->
               <td>
                 <a href="<?= $cat_url; ?>">
                   <img src="../uploads/categories/<?= htmlspecialchars($cat['category_photo'] ?: 'default-avatar.svg'); ?>" alt="<?= htmlspecialchars($cat['name']); ?> category" style="width: 40px; height: 40px; object-fit: cover; border-radius: 4px;">
@@ -79,26 +84,19 @@ include_once 'includes/header.php';
               </td>
               <td><?= htmlspecialchars($cat['sub_category'] ?? 'N/A'); ?></td>
               <td class="text-end text-nowrap">
-                <!-- Default Toggle Button -->
-                <button type="button"
-                  class="btn btn-sm <?= $isDefault ? 'btn-success' : 'btn-outline-success'; ?> me-1"
-                  onclick="setDefaultCategory(<?= (int)$cat['id']; ?>)"
-                  title="<?= $isDefault ? 'Unset default (back to All)' : 'Set as default in Products'; ?>">
-                  <i class="bi <?= $isDefault ? 'bi-check-circle-fill' : 'bi-pin-angle'; ?>"></i>
-                  <?= $isDefault ? 'Default' : 'Set Default'; ?>
-                </button>
-                <!-- Details Link Button -->
-                <a href="<?= $cat_url; ?>" class="btn btn-sm btn-outline-info me-1">
+                <a href="<?= htmlspecialchars($cat_url, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-outline-info me-1">
                   <i class="bi bi-eye"></i> Details
                 </a>
-                <!-- Edit Button -->
-                <button class="btn btn-sm btn-outline-warning me-1" data-bs-toggle="modal" data-bs-target="#editCategoryModal<?= $cat['id']; ?>">
-                  <i class="bi bi-pencil-square"></i> Edit
-                </button>
-                <!-- Delete Button -->
-                <button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteCategory(<?= $cat['id']; ?>)">
-                  <i class="bi bi-trash"></i> Delete
-                </button>
+                <div class="dropdown d-inline-block">
+                  <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown" aria-expanded="false" aria-label="More actions for <?= htmlspecialchars($cat['name'], ENT_QUOTES, 'UTF-8'); ?>" title="More actions">
+                    <i class="bi bi-three-dots-vertical"></i>
+                  </button>
+                  <ul class="dropdown-menu dropdown-menu-end">
+                    <li><button type="button" class="dropdown-item" onclick="setDefaultCategory(<?= (int)$cat['id']; ?>)"><i class="bi <?= $isDefault ? 'bi-check-circle-fill' : 'bi-pin-angle'; ?> me-2"></i><?= $isDefault ? 'Unset default' : 'Set default'; ?></button></li>
+                    <li><button type="button" class="dropdown-item" data-bs-toggle="modal" data-bs-target="#editCategoryModal<?= (int)$cat['id']; ?>"><i class="bi bi-pencil-square me-2"></i>Edit</button></li>
+                    <li><button type="button" class="dropdown-item text-danger" onclick="deleteCategory(<?= (int)$cat['id']; ?>)"><i class="bi bi-trash me-2"></i>Delete</button></li>
+                  </ul>
+                </div>
               </td>
             </tr>
 
@@ -122,6 +120,16 @@ include_once 'includes/header.php';
                         <input type="text" name="sub_category" class="form-control" value="<?= htmlspecialchars($cat['sub_category'] ?? ''); ?>">
                       </div>
                       <div class="mb-3">
+                        <label class="form-label" for="editCategoryCollection<?= (int)$cat['id']; ?>">Collection (optional)</label>
+                        <select class="form-select" id="editCategoryCollection<?= (int)$cat['id']; ?>" name="collection_slug">
+                          <option value="">No collection</option>
+                          <?php foreach ($collections as $collection): ?>
+                            <option value="<?= htmlspecialchars((string)$collection['slug'], ENT_QUOTES, 'UTF-8'); ?>" <?= (string)($cat['collection_slug'] ?? '') === (string)$collection['slug'] ? 'selected' : ''; ?>><?= htmlspecialchars((string)$collection['title'], ENT_QUOTES, 'UTF-8'); ?></option>
+                          <?php endforeach; ?>
+                        </select>
+                        <div class="form-text">Changing this updates the collection for all products in this category.</div>
+                      </div>
+                      <div class="mb-3">
                         <label class="form-label">Category Photo</label>
                         <input type="file" name="category_photo" class="form-control" accept=".jpg,.jpeg,.png,.webp,.gif">
                         <img src="../uploads/categories/<?= htmlspecialchars($cat['category_photo'] ?: 'default-avatar.svg'); ?>" alt="Current category photo" class="mt-2 rounded" style="width: 64px; height: 64px; object-fit: cover;">
@@ -138,11 +146,11 @@ include_once 'includes/header.php';
 
           <?php endforeach; ?>
           <tr id="categorySearchEmpty" class="d-none">
-            <td colspan="5" class="text-center text-muted py-4">No matching categories found.</td>
+            <td colspan="6" class="text-center text-muted py-4">No matching categories found.</td>
           </tr>
           <?php else: ?>
             <tr>
-              <td colspan="5" class="text-center text-muted py-4">No categories found.</td>
+              <td colspan="6" class="text-center text-muted py-4">No categories found.</td>
             </tr>
           <?php endif; ?>
         </tbody>
@@ -168,6 +176,15 @@ include_once 'includes/header.php';
           <div class="mb-3">
             <label class="form-label">Sub Category / Info</label>
             <input type="text" name="sub_category" class="form-control" placeholder="e.g. 240+ Items">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="newCategoryCollection">Collection (optional)</label>
+            <select class="form-select" id="newCategoryCollection" name="collection_slug">
+              <option value="">No collection</option>
+              <?php foreach ($collections as $collection): ?>
+                <option value="<?= htmlspecialchars((string)$collection['slug'], ENT_QUOTES, 'UTF-8'); ?>"><?= htmlspecialchars((string)$collection['title'], ENT_QUOTES, 'UTF-8'); ?></option>
+              <?php endforeach; ?>
+            </select>
           </div>
           <div class="mb-3">
             <label for="newCategoryPhoto" class="form-label">Category Photo (Optional)</label>

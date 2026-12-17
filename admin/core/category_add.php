@@ -1,11 +1,14 @@
 <?php
 require_once '../auth/config.php';
+require_once __DIR__ . '/../../core/category_collections.php';
 require_admin();
+ensure_category_collection_column($pdo);
 header('Content-Type: application/json');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $category_name = trim($_POST['category_name'] ?? '');
     $sub_category  = trim($_POST['sub_category'] ?? '');
+    $collection_slug = trim((string)($_POST['collection_slug'] ?? ''));
 
     if (empty($category_name)) {
         echo json_encode(['status' => 'error', 'message' => 'Category name is required.']);
@@ -13,6 +16,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     try {
+        if ($collection_slug !== '') {
+            $collection_check = $pdo->prepare('SELECT COUNT(*) FROM collections WHERE slug = :slug');
+            $collection_check->execute([':slug' => $collection_slug]);
+            if ((int)$collection_check->fetchColumn() !== 1) {
+                echo json_encode(['status' => 'error', 'message' => 'Choose a valid collection.']);
+                exit();
+            }
+        }
         // ১. ক্যাটাগরি অলরেডি আছে কিনা চেক করা
         $checkStmt = $pdo->prepare("SELECT id FROM categories WHERE LOWER(name) = LOWER(:name)");
         $checkStmt->execute([':name' => $category_name]);
@@ -64,17 +75,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        // ৩. নতুন ক্যাটাগরি ডাটাবেজে যুক্ত করা
-        $stmt = $pdo->prepare("INSERT INTO categories (name, sub_category, category_photo) VALUES (:name, :sub_category, :photo)");
+        $pdo->beginTransaction();
+        $stmt = $pdo->prepare("INSERT INTO categories (name, sub_category, category_photo, collection_slug) VALUES (:name, :sub_category, :photo, :collection_slug)");
         $stmt->execute([
             ':name'         => $category_name,
             ':sub_category'  => $sub_category,
-            ':photo'        => $photo_name
+            ':photo'        => $photo_name,
+            ':collection_slug' => $collection_slug,
         ]);
+        $update_products = $pdo->prepare("
+            UPDATE products
+            SET collection_name = :collection_slug
+            WHERE LOWER(TRIM(category_name)) = LOWER(TRIM(:category_name))
+        ");
+        $update_products->execute([
+            ':collection_slug' => $collection_slug,
+            ':category_name' => $category_name,
+        ]);
+        $pdo->commit();
 
         $_SESSION['success'] = "Category added successfully!";
         echo json_encode(['status' => 'success', 'message' => 'Category added successfully!']);
-    } catch (PDOException $e) {
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         echo json_encode(['status' => 'error', 'message' => 'Database Error: ' . $e->getMessage()]);
     }
 }

@@ -306,7 +306,7 @@ include_once __DIR__ . '/includes/header.php';
 ?>
 <div class="d-flex justify-content-between align-items-center px-2 py-3"></div>
 <div class="px-2">
-    <?php if ($notice): ?><div class="alert alert-<?= htmlspecialchars($notice['type'], ENT_QUOTES, 'UTF-8'); ?>" role="alert"><?= htmlspecialchars($notice['message'], ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
+    <?php if ($notice): ?><div class="alert alert-<?= htmlspecialchars($notice['type'], ENT_QUOTES, 'UTF-8'); ?> alert-dismissible fade show" role="alert"><?= htmlspecialchars($notice['message'], ENT_QUOTES, 'UTF-8'); ?><button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div><?php endif; ?>
     <ul class="nav nav-tabs mb-3">
         <li class="nav-item"><a class="nav-link <?= $active_tab === 'orders' ? 'active' : ''; ?>" href="assign.php?tab=orders">Order</a></li>
         <li class="nav-item"><a class="nav-link <?= $active_tab === 'ready' ? 'active' : ''; ?>" href="assign.php?tab=ready">Ready to Delivery<?php if ($ready_for_delivery_count > 0): ?> <span class="badge text-bg-warning ms-1"><?= $ready_for_delivery_count; ?></span><?php endif; ?></a></li>

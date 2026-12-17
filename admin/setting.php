@@ -166,7 +166,7 @@ include_once 'includes/header.php';
 
 <div id="alert-container" class="flex-shrink-0">
   <?php if ($smtp_settings_message !== ''): ?>
-    <div class="alert alert-<?= htmlspecialchars($smtp_settings_message_type, ENT_QUOTES, 'UTF-8'); ?>"><?= htmlspecialchars($smtp_settings_message, ENT_QUOTES, 'UTF-8'); ?></div>
+    <div class="alert alert-<?= htmlspecialchars($smtp_settings_message_type, ENT_QUOTES, 'UTF-8'); ?> alert-dismissible fade show" role="alert"><?= htmlspecialchars($smtp_settings_message, ENT_QUOTES, 'UTF-8'); ?><button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>
   <?php endif; ?>
   <?php if (isset($_SESSION['status'])): ?>
     <div class="alert alert-<?= htmlspecialchars($_SESSION['status_type'] ?? 'info'); ?> alert-dismissible fade show auto-banish-alert" role="alert">

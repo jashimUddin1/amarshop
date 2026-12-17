@@ -124,8 +124,9 @@ include_once 'includes/header.php';
 <div class="card border-0 shadow-sm overflow-y-auto mb-3">
     <div class="card-body p-4">
         <?php if ($message !== ''): ?>
-            <div class="alert alert-<?= htmlspecialchars($message_type, ENT_QUOTES, 'UTF-8'); ?>" role="alert">
+            <div class="alert alert-<?= htmlspecialchars($message_type, ENT_QUOTES, 'UTF-8'); ?> alert-dismissible fade show" role="alert">
                 <?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8'); ?>
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
             </div>
         <?php endif; ?>
 

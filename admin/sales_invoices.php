@@ -95,6 +95,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
 
     $prepared_items = [];
     $sub_total = 0;
+    $new_paid_amount = filter_var($_POST['paid_amount'] ?? null, FILTER_VALIDATE_FLOAT);
+    if ($new_paid_amount === false || $new_paid_amount < 0 || $new_paid_amount > 9999999999) {
+      throw new RuntimeException('Enter a valid paid amount.');
+    }
+    $new_paid_amount = (int)round((float)$new_paid_amount);
+    $collected_payments_stmt = $pdo->prepare('SELECT COALESCE(SUM(paid_amount), 0) FROM due_payments WHERE sale_id = :sale_id');
+    $collected_payments_stmt->execute([':sale_id' => $sale_id]);
+    $collected_due_payments = (int)round((float)$collected_payments_stmt->fetchColumn());
+    if ($new_paid_amount < $collected_due_payments) {
+      throw new RuntimeException('Paid amount cannot be less than the due payments already recorded.');
+    }
     $submitted_item_ids = [];
     foreach ($item_ids as $index => $item_id_raw) {
       $item_id = (int)$item_id_raw;
@@ -152,11 +163,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
       throw new RuntimeException('Discount cannot exceed the subtotal.');
     }
     $grand_total = $sub_total - $discount_amount;
-    $paid_amount = (int)round((float)$sale['paid_amount']);
-    if ($paid_amount > $grand_total) {
-      throw new RuntimeException('The edited total cannot be less than the amount already paid.');
+    if ($new_paid_amount > $grand_total) {
+      throw new RuntimeException('Paid amount cannot exceed the edited invoice total.');
     }
-    $due_amount = $grand_total - $paid_amount;
+    $due_amount = $grand_total - $new_paid_amount;
     if ($due_amount > 0 && ($customer_name === '' || strcasecmp($customer_name, 'Walk-in Customer') === 0)) {
       throw new RuntimeException('A customer name is required when the edited invoice has a due balance.');
     }
@@ -205,7 +215,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
             UPDATE sales
             SET customer_name = :customer_name, customer_phone = :customer_phone,
                 sub_total = :sub_total, discount_amount = :discount_amount, created_at = :created_at,
-                grand_total = :grand_total, due_amount = :due_amount, note = :note
+                grand_total = :grand_total, paid_amount = :paid_amount, due_amount = :due_amount, note = :note
             WHERE id = :id
         ');
     $update_sale->execute([
@@ -215,6 +225,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
       ':discount_amount' => $discount_amount,
       ':created_at' => $created_at,
       ':grand_total' => $grand_total,
+      ':paid_amount' => $new_paid_amount,
       ':due_amount' => $due_amount,
       ':note' => $note,
       ':id' => $sale_id,
@@ -294,10 +305,14 @@ $page_title = "Sales Invoices";
 $current_page = "sales-invoices";
 
 $filter_date = trim($_GET['date'] ?? '');
+$requested_invoice_no = is_string($_GET['invoice_no'] ?? null) ? trim($_GET['invoice_no']) : '';
 
 $where_sql = "";
 $params = [];
-if ($filter_date !== '') {
+if ($requested_invoice_no !== '') {
+  $where_sql = "WHERE s.invoice_no = :invoice_no";
+  $params['invoice_no'] = $requested_invoice_no;
+} elseif ($filter_date !== '') {
   $where_sql = "WHERE DATE(s.created_at) = :filter_date";
   $params['filter_date'] = $filter_date;
 }
@@ -549,7 +564,7 @@ include_once 'includes/header.php';
                   }, $sale_items_map[$sid] ?? []),
                 ]), ENT_QUOTES, 'UTF-8');
                 ?>
-                <tr class="invoice-row" data-search="<?= htmlspecialchars($search_data, ENT_QUOTES); ?>">
+                <tr class="invoice-row" data-invoice-no="<?= htmlspecialchars((string)$sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" data-search="<?= htmlspecialchars($search_data, ENT_QUOTES); ?>">
                   <td class="fw-semibold text-primary"><?= htmlspecialchars($sale['invoice_no']); ?></td>
                   <td class="small text-nowrap" data-column="date"><?= date('d M Y', strtotime($sale['created_at'])); ?></td>
                   <td class="small text-nowrap" data-column="time"><?= date('h:i A', strtotime($sale['created_at'])); ?></td>
@@ -799,14 +814,14 @@ include_once 'includes/header.php';
                 <dl class="row mb-0">
                   <dt class="col-7 text-end">Subtotal</dt>
                   <dd class="col-5 text-end" id="editSubtotal">0</dd>
-                  <dt class="col-7 text-end">Paid (unchanged)</dt>
-                  <dd class="col-5 text-end text-success" id="editPaidAmount">0</dd>
+                  <dt class="col-7 text-end">Paid</dt>
+                  <dd class="col-5 text-end text-success"><input type="number" step="1" min="0" name="paid_amount" id="editPaidAmount" class="form-control form-control-sm text-end" oninput="recalculateInvoiceEdit()" required></dd>
                   <dt class="col-7 text-end">New total</dt>
                   <dd class="col-5 text-end fw-bold" id="editGrandTotal">0</dd>
                   <dt class="col-7 text-end text-danger">New due</dt>
                   <dd class="col-5 text-end fw-bold text-danger" id="editDueAmount">0</dd>
                 </dl>
-                <div class="form-text text-end">Previously collected payments are preserved. The edited total cannot be below the amount already paid.</div>
+                <div class="form-text text-end">Paid amount cannot exceed the invoice total or be less than previously recorded due collections.</div>
               </div>
             </div>
           </div>
@@ -958,7 +973,7 @@ include_once 'includes/header.php';
       document.getElementById('editCustomerPhone').value = data.customer_phone || '';
       document.getElementById('editInvoiceNote').value = data.note || '';
       document.getElementById('editDiscountAmount').value = parseInt(String(data.discount_amount).replace(/,/g, ''), 10) || 0;
-      document.getElementById('editPaidAmount').textContent = parseInt(String(data.paid_amount).replace(/,/g, ''), 10) || 0;
+      document.getElementById('editPaidAmount').value = parseInt(String(data.paid_amount).replace(/,/g, ''), 10) || 0;
 
       const tbody = document.getElementById('editInvoiceItems');
       tbody.innerHTML = '';
@@ -1010,7 +1025,7 @@ include_once 'includes/header.php';
       });
       const discount = parseInt(document.getElementById('editDiscountAmount').value, 10) || 0;
       const grandTotal = Math.max(0, subtotal - discount);
-      const paid = parseInt(document.getElementById('editPaidAmount').textContent, 10) || 0;
+      const paid = parseInt(document.getElementById('editPaidAmount').value, 10) || 0;
       document.getElementById('editSubtotal').textContent = subtotal;
       document.getElementById('editGrandTotal').textContent = grandTotal;
       document.getElementById('editDueAmount').textContent = Math.max(0, grandTotal - paid);
@@ -1025,9 +1040,9 @@ include_once 'includes/header.php';
       const subtotal = parseInt(document.getElementById('editSubtotal').textContent, 10) || 0;
       const discount = parseInt(document.getElementById('editDiscountAmount').value, 10) || 0;
       const grandTotal = subtotal - discount;
-      const paid = parseInt(document.getElementById('editPaidAmount').textContent, 10) || 0;
-      if (discount > subtotal || grandTotal < paid) {
-        alert('Discount cannot exceed subtotal, and the total cannot be less than the amount already paid.');
+      const paid = parseInt(document.getElementById('editPaidAmount').value, 10) || 0;
+      if (discount > subtotal || paid > grandTotal) {
+        alert('Discount cannot exceed subtotal, and the paid amount cannot exceed the invoice total.');
         return false;
       }
       if (grandTotal > paid) {
@@ -1079,6 +1094,17 @@ include_once 'includes/header.php';
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  const requestedInvoiceNo = new URLSearchParams(window.location.search).get('invoice_no');
+  if (requestedInvoiceNo) {
+    const invoiceRow = Array.from(document.querySelectorAll('.invoice-row'))
+      .find(row => row.dataset.invoiceNo === requestedInvoiceNo);
+    const viewButton = invoiceRow?.querySelector('[data-invoice]');
+    if (invoiceRow && viewButton) {
+      invoiceRow.scrollIntoView({ block: 'center' });
+      openInvoiceModal(viewButton);
+    }
   }
 </script>
 

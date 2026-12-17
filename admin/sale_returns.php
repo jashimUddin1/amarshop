@@ -249,7 +249,7 @@ include_once __DIR__ . '/includes/header.php';
 </div>
 <div class="px-2 pb-3">
   <?php if ($notice): ?>
-    <div class="alert alert-<?= htmlspecialchars($notice['type'], ENT_QUOTES, 'UTF-8'); ?>"><?= htmlspecialchars($notice['message'], ENT_QUOTES, 'UTF-8'); ?></div>
+    <div class="alert alert-<?= htmlspecialchars($notice['type'], ENT_QUOTES, 'UTF-8'); ?> alert-dismissible fade show" role="alert"><?= htmlspecialchars($notice['message'], ENT_QUOTES, 'UTF-8'); ?><button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>
   <?php endif; ?>
   <div class="row g-3 mb-3">
     <div class="col-md-4"><div class="card h-100"><div class="card-body"><div class="small text-muted">Current grand total</div><div class="h5 mb-0">৳<?= number_format((float)$sale['grand_total'], 2); ?></div></div></div></div>
