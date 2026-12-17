@@ -79,6 +79,28 @@ foreach ($items_stmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
     ];
 }
 
+$return_items_stmt = $pdo->prepare("
+    SELECT sr.sale_id, sr.return_code, sr.created_at, sri.quantity, sri.line_total,
+        si.product_name, si.product_code
+    FROM sales_returns sr
+    JOIN sales_return_items sri ON sri.return_id = sr.id
+    JOIN sale_items si ON si.id = sri.sale_item_id
+    WHERE sr.sale_id IN ({$sale_placeholders})
+    ORDER BY sr.created_at, sr.id, sri.id
+");
+$return_items_stmt->execute($sale_ids);
+$sale_returns_map = [];
+foreach ($return_items_stmt->fetchAll(PDO::FETCH_ASSOC) as $return_item) {
+    $sale_returns_map[(int)$return_item['sale_id']][] = [
+        'return_code' => (string)$return_item['return_code'],
+        'date' => date('d M Y, h:i A', strtotime((string)$return_item['created_at'])),
+        'name' => (string)$return_item['product_name'],
+        'code' => (string)$return_item['product_code'],
+        'quantity' => (int)$return_item['quantity'],
+        'amount' => (int)round((float)$return_item['line_total']),
+    ];
+}
+
 usort($customer_sales, static function (array $left, array $right) use ($invoice_sort): int {
     $date_order = strcmp((string)$left['created_at'], (string)$right['created_at']);
     if ($date_order === 0) {
@@ -279,6 +301,7 @@ include_once 'includes/header.php';
                     : '&ledger_name=' . rawurlencode($display_name);
                 $sale_items = $sale_items_map[(int)$sale['id']] ?? [];
                 $sale_items_payload = htmlspecialchars(json_encode($sale_items), ENT_QUOTES, 'UTF-8');
+                $sale_returns_payload = htmlspecialchars(json_encode($sale_returns_map[(int)$sale['id']] ?? []), ENT_QUOTES, 'UTF-8');
                 $sale_item_quantity = array_sum(array_column($sale_items, 'quantity'));
               ?>
               <tr>
@@ -287,7 +310,7 @@ include_once 'includes/header.php';
                 <td class="small text-muted text-nowrap" data-column="time"><?= date('h:i A', strtotime((string)$sale['created_at'])); ?></td>
                 <td class="text-center" data-column="items">
                   <?php if ($sale_items): ?>
-                    <button type="button" class="btn btn-sm p-0" onclick="openLedgerInvoiceItems(this)" data-items="<?= $sale_items_payload; ?>" aria-label="Show items for invoice <?= htmlspecialchars((string)$sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" title="Show invoice items">
+                    <button type="button" class="btn btn-sm p-0" onclick="openLedgerInvoiceItems(this)" data-items="<?= $sale_items_payload; ?>" data-returns="<?= $sale_returns_payload; ?>" aria-label="Show items for invoice <?= htmlspecialchars((string)$sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" title="Show invoice items">
                       <span class="badge bg-secondary"><?= (int)$sale_item_quantity; ?></span>
                     </button>
                   <?php else: ?>
@@ -432,6 +455,7 @@ dueInvoiceColumnToggles.forEach(toggle => {
 
 function openLedgerInvoiceItems(button) {
   const items = JSON.parse(button.dataset.items || '[]');
+  const returns = JSON.parse(button.dataset.returns || '[]');
   const list = document.getElementById('ledgerInvoiceItemsList');
   list.replaceChildren();
   items.forEach(item => {
@@ -442,6 +466,26 @@ function openLedgerInvoiceItems(button) {
     const quantity = document.createElement('span');
     quantity.className = 'badge bg-secondary rounded-pill';
     quantity.textContent = item.quantity;
+    row.append(name, quantity);
+    list.appendChild(row);
+  });
+  let currentReturn = '';
+  returns.forEach(item => {
+    const returnKey = `${item.return_code} · ${item.date}`;
+    if (returnKey !== currentReturn) {
+      currentReturn = returnKey;
+      const heading = document.createElement('li');
+      heading.className = 'list-group-item fw-semibold text-danger bg-light';
+      heading.textContent = `Return — ${returnKey}`;
+      list.appendChild(heading);
+    }
+    const row = document.createElement('li');
+    row.className = 'list-group-item d-flex justify-content-between gap-3 text-danger';
+    const name = document.createElement('span');
+    name.textContent = `${item.name} · ${item.code} — -${item.amount}`;
+    const quantity = document.createElement('span');
+    quantity.className = 'badge bg-danger rounded-pill';
+    quantity.textContent = `-${item.quantity}`;
     row.append(name, quantity);
     list.appendChild(row);
   });

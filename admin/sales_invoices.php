@@ -51,11 +51,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
     if (!$sale) {
       throw new RuntimeException('Invoice not found.');
     }
-    $return_check = $pdo->prepare('SELECT COUNT(*) FROM sales_returns WHERE sale_id = :id');
-    $return_check->execute([':id' => $sale_id]);
-    if ((int)$return_check->fetchColumn() > 0) {
-      throw new RuntimeException('This invoice has sales returns. Edit the invoice after removing returns is not supported.');
-    }
     $created_at = $invoice_date . ' ' . date('H:i:s', strtotime((string)$sale['created_at']));
 
     $old_items_stmt = $pdo->prepare('SELECT * FROM sale_items WHERE sale_id = :sale_id ORDER BY id FOR UPDATE');
@@ -68,6 +63,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
         $product_ids[] = (int)$old_item['product_id'];
       }
     }
+    $returned_quantities = [];
+    $returned_items_stmt = $pdo->prepare("
+      SELECT sri.sale_item_id, sri.quantity
+      FROM sales_return_items sri
+      JOIN sales_returns sr ON sr.id = sri.return_id
+      WHERE sr.sale_id = :sale_id
+      ORDER BY sri.id
+      FOR UPDATE
+    ");
+    $returned_items_stmt->execute([':sale_id' => $sale_id]);
+    foreach ($returned_items_stmt->fetchAll(PDO::FETCH_ASSOC) as $returned_item) {
+      $returned_item_id = (int)$returned_item['sale_item_id'];
+      $returned_quantities[$returned_item_id] = ($returned_quantities[$returned_item_id] ?? 0) + (int)$returned_item['quantity'];
+    }
+    $return_total_stmt = $pdo->prepare('SELECT COALESCE(SUM(total_amount), 0) FROM sales_returns WHERE sale_id = :sale_id');
+    $return_total_stmt->execute([':sale_id' => $sale_id]);
+    $return_total = (int)round((float)$return_total_stmt->fetchColumn());
 
     $locked_products = [];
     $product_ids = array_values(array_unique($product_ids));
@@ -138,6 +150,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
         if ($product_id > 0 && !array_key_exists($product_id, $locked_products)) {
           $product_id = 0;
         }
+        $returned_quantity = (int)($returned_quantities[$item_id] ?? 0);
+        if ($returned_quantity > 0) {
+          if ($quantity < $returned_quantity) {
+            throw new RuntimeException('An item quantity cannot be less than the quantity already returned.');
+          }
+          if (
+            trim((string)($item_names[$index] ?? '')) !== $product_name ||
+            trim((string)($item_codes[$index] ?? '')) !== $product_code
+          ) {
+            throw new RuntimeException('An item with a recorded return cannot have its product name or code changed.');
+          }
+        }
       }
 
       if ($product_name === '') {
@@ -146,6 +170,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
       $line_total = $sell_price * $quantity;
       $sub_total += $line_total;
       $prepared_items[] = [
+        'id' => $item_id,
         'product_id' => $product_id,
         'product_code' => $product_code,
         'product_name' => $product_name,
@@ -159,10 +184,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
     if (!$prepared_items) {
       throw new RuntimeException('An invoice must contain at least one item.');
     }
+    foreach ($returned_quantities as $returned_item_id => $returned_quantity) {
+      if (!isset($submitted_item_ids[$returned_item_id])) {
+        throw new RuntimeException('An item with a recorded return cannot be removed from the invoice.');
+      }
+    }
     if ($discount_amount > $sub_total) {
       throw new RuntimeException('Discount cannot exceed the subtotal.');
     }
-    $grand_total = $sub_total - $discount_amount;
+    $grand_total = max(0, $sub_total - $discount_amount - $return_total);
     if ($new_paid_amount > $grand_total) {
       throw new RuntimeException('Paid amount cannot exceed the edited invoice total.');
     }
@@ -192,15 +222,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
       $locked_products[$product_id] -= $item['quantity'];
     }
 
-    $delete_items = $pdo->prepare('DELETE FROM sale_items WHERE sale_id = :sale_id');
-    $delete_items->execute([':sale_id' => $sale_id]);
+    $update_item = $pdo->prepare('
+            UPDATE sale_items
+            SET product_id = :product_id, product_code = :product_code, product_name = :product_name,
+                purchase_price = :purchase_price, sell_price = :sell_price, quantity = :quantity,
+                total_price = :total_price
+            WHERE id = :id AND sale_id = :sale_id
+        ');
     $insert_item = $pdo->prepare('
             INSERT INTO sale_items (sale_id, product_id, product_code, product_name, purchase_price, sell_price, quantity, total_price)
             VALUES (:sale_id, :product_id, :product_code, :product_name, :purchase_price, :sell_price, :quantity, :total_price)
         ');
+    $delete_item = $pdo->prepare('DELETE FROM sale_items WHERE id = :id AND sale_id = :sale_id');
+    foreach ($old_items as $old_item_id => $old_item) {
+      if (!isset($submitted_item_ids[$old_item_id])) {
+        $delete_item->execute([':id' => $old_item_id, ':sale_id' => $sale_id]);
+      }
+    }
     foreach ($prepared_items as $item) {
-      $insert_item->execute([
-        ':sale_id' => $sale_id,
+      $item_values = [
         ':product_id' => $item['product_id'],
         ':product_code' => $item['product_code'],
         ':product_name' => $item['product_name'],
@@ -208,7 +248,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit_
         ':sell_price' => $item['sell_price'],
         ':quantity' => $item['quantity'],
         ':total_price' => $item['total_price'],
-      ]);
+      ];
+      if ($item['id'] > 0) {
+        $update_item->execute($item_values + [
+          ':id' => $item['id'],
+          ':sale_id' => $sale_id,
+        ]);
+      } else {
+        $insert_item->execute([':sale_id' => $sale_id] + $item_values);
+      }
     }
 
     $update_sale = $pdo->prepare('
@@ -334,6 +382,7 @@ $sales_stmt->execute($params);
 $sales_list = $sales_stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $sale_items_map = [];
+$sale_returns_map = [];
 if (!empty($sales_list)) {
   $sale_ids = array_column($sales_list, 'id');
   $placeholders = implode(',', array_fill(0, count($sale_ids), '?'));
@@ -341,6 +390,38 @@ if (!empty($sales_list)) {
   $items_q->execute($sale_ids);
   foreach ($items_q->fetchAll(PDO::FETCH_ASSOC) as $item) {
     $sale_items_map[(int)$item['sale_id']][] = $item;
+  }
+
+  $returns_q = $pdo->prepare("
+    SELECT sr.id AS return_id, sr.sale_id, sr.return_code, sr.created_at, sr.total_amount,
+      sri.sale_item_id,
+        sri.quantity, sri.unit_price, sri.line_total, si.product_code, si.product_name
+    FROM sales_returns sr
+    JOIN sales_return_items sri ON sri.return_id = sr.id
+    JOIN sale_items si ON si.id = sri.sale_item_id
+    WHERE sr.sale_id IN ({$placeholders})
+    ORDER BY sr.created_at, sr.id, sri.id
+  ");
+  $returns_q->execute($sale_ids);
+  foreach ($returns_q->fetchAll(PDO::FETCH_ASSOC) as $return_item) {
+    $sale_id = (int)$return_item['sale_id'];
+    $return_id = (int)$return_item['return_id'];
+    if (!isset($sale_returns_map[$sale_id][$return_id])) {
+      $sale_returns_map[$sale_id][$return_id] = [
+        'return_code' => (string)$return_item['return_code'],
+        'date' => date('d M Y, h:i A', strtotime((string)$return_item['created_at'])),
+        'total_amount' => (int)round((float)$return_item['total_amount']),
+        'items' => [],
+      ];
+    }
+    $sale_returns_map[$sale_id][$return_id]['items'][] = [
+      'sale_item_id' => (int)$return_item['sale_item_id'],
+      'product_code' => (string)$return_item['product_code'],
+      'product_name' => (string)$return_item['product_name'],
+      'quantity' => (int)$return_item['quantity'],
+      'unit_price' => (int)round((float)$return_item['unit_price']),
+      'line_total' => (int)round((float)$return_item['line_total']),
+    ];
   }
 }
 
@@ -527,6 +608,8 @@ include_once 'includes/header.php';
                 $due         = (int)round((float)$sale['due_amount']);
                 $profit      = (int)round((float)$sale['net_profit']);
                 $invoice_items = $sale_items_map[$sid] ?? [];
+                $invoice_returns = array_values($sale_returns_map[$sid] ?? []);
+                $return_amount = (int)round((float)$sale['returned_amount']);
                 $search_data = strtolower(implode(' ', [
                   $sale['invoice_no'],
                   $sale['customer_name'],
@@ -537,6 +620,7 @@ include_once 'includes/header.php';
                 $invoice_items_payload = htmlspecialchars(json_encode(array_map(static function (array $item): array {
                   return ['name' => (string)$item['product_name'], 'quantity' => (int)$item['quantity']];
                 }, $invoice_items)), ENT_QUOTES, 'UTF-8');
+                $invoice_returns_payload = htmlspecialchars(json_encode($invoice_returns), ENT_QUOTES, 'UTF-8');
                 $invoice_payload = htmlspecialchars(json_encode([
                   'id'              => $sid,
                   'invoice_no'      => $sale['invoice_no'],
@@ -548,6 +632,7 @@ include_once 'includes/header.php';
                   'sub_total'       => number_format((int)round((float)$sale['sub_total']), 0),
                   'discount_amount' => number_format((int)round((float)$sale['discount_amount']), 0),
                   'grand_total'     => number_format($gt, 0),
+                  'return_amount'   => $return_amount,
                   'paid_amount'     => number_format($paid, 0),
                   'due_amount'      => number_format($due, 0),
                   'items'           => array_map(static function (array $item): array {
@@ -562,6 +647,7 @@ include_once 'includes/header.php';
                       'total_price' => (int)round((float)$item['total_price']),
                     ];
                   }, $sale_items_map[$sid] ?? []),
+                  'returns'         => $invoice_returns,
                 ]), ENT_QUOTES, 'UTF-8');
                 ?>
                 <tr class="invoice-row" data-invoice-no="<?= htmlspecialchars((string)$sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" data-search="<?= htmlspecialchars($search_data, ENT_QUOTES); ?>">
@@ -576,7 +662,7 @@ include_once 'includes/header.php';
                   </td>
                   <td class="text-center">
                     <?php if (!empty($invoice_items)): ?>
-                      <button type="button" class="btn btn-sm p-0" onclick="openInvoiceItemsModal(this)" data-items="<?= $invoice_items_payload; ?>" aria-label="Show items for invoice <?= htmlspecialchars($sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" title="Show invoice items">
+                      <button type="button" class="btn btn-sm p-0" onclick="openInvoiceItemsModal(this)" data-items="<?= $invoice_items_payload; ?>" data-returns="<?= $invoice_returns_payload; ?>" aria-label="Show items for invoice <?= htmlspecialchars($sale['invoice_no'], ENT_QUOTES, 'UTF-8'); ?>" title="Show invoice items">
                         <span class="badge bg-secondary">
                           <?= (int)$sale['total_qty']; ?>
                         </span>
@@ -717,6 +803,10 @@ include_once 'includes/header.php';
                 <td class="text-end">Discount:</td>
                 <td class="text-end" id="modalDiscount"></td>
               </tr>
+              <tr>
+                <td class="text-end text-danger">Return:</td>
+                <td class="text-end text-danger" id="modalReturnAmount"></td>
+              </tr>
               <tr class="border-top">
                 <td class="text-end fw-bold">Grand Total:</td>
                 <td class="text-end fw-bold" id="modalGrandTotal"></td>
@@ -784,9 +874,12 @@ include_once 'includes/header.php';
                 <input type="text" name="note" id="editInvoiceNote" class="form-control">
               </div>
             </div>
+            <div class="alert alert-info py-2 d-none" id="editReturnsNotice" role="status">
+              Recorded returns are shown as negative rows. Returned items cannot be removed, renamed, recoded, or reduced below their returned quantity.
+            </div>
             <div class="d-flex justify-content-between align-items-center mb-2">
               <strong>Invoice items</strong>
-              <button type="button" class="btn btn-sm btn-outline-primary" onclick="addInvoiceEditItem(null, true)">
+              <button type="button" class="btn btn-sm btn-outline-primary" id="addInvoiceEditItemButton" onclick="addInvoiceEditItem(null, true)">
                 <i class="bi bi-plus-circle"></i> Add custom item
               </button>
             </div>
@@ -805,6 +898,17 @@ include_once 'includes/header.php';
                 <tbody id="editInvoiceItems"></tbody>
               </table>
             </div>
+            <div class="mt-4 d-none" id="editReturnsSection">
+              <h3 class="h6 text-danger">Sales returns</h3>
+              <div class="table-responsive">
+                <table class="table table-sm table-bordered align-middle">
+                  <thead class="table-light">
+                    <tr><th>Date / Return</th><th>Code</th><th>Product Name</th><th class="text-end">Price</th><th class="text-center">Qty</th><th class="text-end">Total</th></tr>
+                  </thead>
+                  <tbody id="editInvoiceReturns"></tbody>
+                </table>
+              </div>
+            </div>
             <div class="row justify-content-end">
               <div class="col-md-5 col-lg-4">
                 <div class="mb-2">
@@ -814,6 +918,8 @@ include_once 'includes/header.php';
                 <dl class="row mb-0">
                   <dt class="col-7 text-end">Subtotal</dt>
                   <dd class="col-5 text-end" id="editSubtotal">0</dd>
+                  <dt class="col-7 text-end text-danger">Return</dt>
+                  <dd class="col-5 text-end text-danger" id="editReturnAmount">0</dd>
                   <dt class="col-7 text-end">Paid</dt>
                   <dd class="col-5 text-end text-success"><input type="number" step="1" min="0" name="paid_amount" id="editPaidAmount" class="form-control form-control-sm text-end" oninput="recalculateInvoiceEdit()" required></dd>
                   <dt class="col-7 text-end">New total</dt>
@@ -890,6 +996,7 @@ include_once 'includes/header.php';
 
   function openInvoiceItemsModal(button) {
     const items = JSON.parse(button.dataset.items || '[]');
+    const returns = JSON.parse(button.dataset.returns || '[]');
     const list = document.getElementById('invoiceItemsList');
     list.replaceChildren();
     items.forEach(item => {
@@ -902,6 +1009,23 @@ include_once 'includes/header.php';
       quantity.textContent = item.quantity;
       row.append(name, quantity);
       list.appendChild(row);
+    });
+    returns.forEach(saleReturn => {
+      const heading = document.createElement('li');
+      heading.className = 'list-group-item fw-semibold text-danger bg-light';
+      heading.textContent = `Return — ${saleReturn.date}`;
+      list.appendChild(heading);
+      saleReturn.items.forEach(item => {
+        const row = document.createElement('li');
+        row.className = 'list-group-item d-flex justify-content-between gap-3 text-danger';
+        const name = document.createElement('span');
+        name.textContent = `${item.product_name} · ${item.product_code} — -${item.line_total}`;
+        const quantity = document.createElement('span');
+        quantity.className = 'badge bg-danger rounded-pill';
+        quantity.textContent = `-${item.quantity}`;
+        row.append(name, quantity);
+        list.appendChild(row);
+      });
     });
     bootstrap.Modal.getOrCreateInstance(document.getElementById('invoiceItemsModal')).show();
   }
@@ -937,6 +1061,7 @@ include_once 'includes/header.php';
     document.getElementById('modalInvoiceNote').textContent = data.note || 'N/A';
     document.getElementById('modalSubTotal').textContent = data.sub_total;
     document.getElementById('modalDiscount').textContent = data.discount_amount;
+    document.getElementById('modalReturnAmount').textContent = data.return_amount > 0 ? `-${data.return_amount}` : '0';
     document.getElementById('modalGrandTotal').textContent = data.grand_total;
     document.getElementById('modalPaidAmount').textContent = data.paid_amount;
     document.getElementById('modalDueAmount').textContent = data.due_amount;
@@ -956,6 +1081,28 @@ include_once 'includes/header.php';
     `;
       tbody.appendChild(tr);
     });
+    (data.returns || []).forEach(saleReturn => {
+      const heading = document.createElement('tr');
+      heading.className = 'table-danger fw-semibold';
+      const headingCell = document.createElement('td');
+      headingCell.colSpan = 6;
+      headingCell.textContent = `Return — ${saleReturn.date} · ${saleReturn.return_code}`;
+      heading.appendChild(headingCell);
+      tbody.appendChild(heading);
+      saleReturn.items.forEach(item => {
+        const tr = document.createElement('tr');
+        tr.className = 'text-danger';
+        tr.innerHTML = `
+          <td>-</td>
+          <td>${escapeHtml(item.product_code)}</td>
+          <td>${escapeHtml(item.product_name)}</td>
+          <td class="text-end">${item.unit_price}</td>
+          <td class="text-center">-${item.quantity}</td>
+          <td class="text-end fw-semibold">-${item.line_total}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    });
 
     const modalEl = document.getElementById('invoiceModal');
     const modal = new bootstrap.Modal(modalEl);
@@ -966,6 +1113,8 @@ include_once 'includes/header.php';
 
     function openEditInvoiceModal(btn) {
       const data = JSON.parse(btn.dataset.invoice);
+      editInvoiceHasReturns = (data.returns || []).length > 0;
+      editInvoiceReturnAmount = Number(data.return_amount) || 0;
       document.getElementById('editSaleId').value = data.id;
       document.getElementById('editInvoiceNumber').textContent = data.invoice_no;
       document.getElementById('editInvoiceDate').value = data.invoice_date;
@@ -977,24 +1126,62 @@ include_once 'includes/header.php';
 
       const tbody = document.getElementById('editInvoiceItems');
       tbody.innerHTML = '';
-      (data.items || []).forEach(item => addInvoiceEditItem(item));
+      const returnedQuantities = {};
+      (data.returns || []).forEach(saleReturn => {
+        saleReturn.items.forEach(item => {
+          returnedQuantities[item.sale_item_id] = (returnedQuantities[item.sale_item_id] || 0) + Number(item.quantity);
+        });
+      });
+      (data.items || []).forEach(item => addInvoiceEditItem(item, false, returnedQuantities[item.id] || 0));
+      renderEditInvoiceReturns(data.returns || []);
+      document.getElementById('editReturnsNotice').classList.toggle('d-none', !editInvoiceHasReturns);
+      document.getElementById('editReturnsSection').classList.toggle('d-none', !editInvoiceHasReturns);
       recalculateInvoiceEdit();
       bootstrap.Modal.getOrCreateInstance(document.getElementById('editInvoiceModal')).show();
     }
 
-    function addInvoiceEditItem(item = null, focusCode = false) {
+    let editInvoiceHasReturns = false;
+    let editInvoiceReturnAmount = 0;
+
+    function renderEditInvoiceReturns(returns) {
+      const tbody = document.getElementById('editInvoiceReturns');
+      tbody.replaceChildren();
+      returns.forEach(saleReturn => {
+        saleReturn.items.forEach(item => {
+          const row = document.createElement('tr');
+          row.className = 'text-danger';
+          [
+            `${saleReturn.date} · ${saleReturn.return_code}`,
+            item.product_code,
+            item.product_name,
+            String(item.unit_price),
+            `-${item.quantity}`,
+            `-${item.line_total}`,
+          ].forEach((value, index) => {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            if (index === 3 || index === 5) cell.classList.add('text-end');
+            if (index === 4) cell.classList.add('text-center');
+            row.appendChild(cell);
+          });
+          tbody.appendChild(row);
+        });
+      });
+    }
+
+    function addInvoiceEditItem(item = null, focusCode = false, returnedQuantity = 0) {
       const tr = document.createElement('tr');
       const tracked = item && parseInt(item.product_id, 10) > 0;
       tr.innerHTML = `
     <td>
       <input type="hidden" name="item_id[]" value="${item ? Number(item.id) : 0}">
-      <input type="text" name="item_code[]" class="form-control form-control-sm edit-item-code" maxlength="100" ${tracked ? 'readonly' : ''}>
+      <input type="text" name="item_code[]" class="form-control form-control-sm edit-item-code" maxlength="100" ${tracked || returnedQuantity > 0 ? 'readonly' : ''}>
     </td>
-    <td><input type="text" name="item_name[]" class="form-control form-control-sm edit-item-name" maxlength="255" required ${tracked ? 'readonly' : ''}></td>
-    <td><input type="number" name="item_quantity[]" class="form-control form-control-sm text-center edit-item-quantity" min="1" step="1" value="1" required></td>
+    <td><input type="text" name="item_name[]" class="form-control form-control-sm edit-item-name" maxlength="255" required ${tracked || returnedQuantity > 0 ? 'readonly' : ''}></td>
+    <td><input type="number" name="item_quantity[]" class="form-control form-control-sm text-center edit-item-quantity" min="${Math.max(1, returnedQuantity)}" step="1" value="1" required></td>
     <td><input type="number" name="item_sell_price[]" class="form-control form-control-sm text-end edit-item-price" min="0" step="1" value="0" required></td>
     <td class="text-end fw-semibold edit-item-total">0</td>
-    <td class="text-center"><button type="button" class="btn btn-sm btn-outline-danger" onclick="this.closest('tr').remove(); recalculateInvoiceEdit();" aria-label="Remove item"><i class="bi bi-x-lg"></i></button></td>
+    <td class="text-center"><button type="button" class="btn btn-sm btn-outline-danger" onclick="this.closest('tr').remove(); recalculateInvoiceEdit();" aria-label="Remove item" ${returnedQuantity > 0 ? 'disabled' : ''}><i class="bi bi-x-lg"></i></button></td>
   `;
       if (item) {
         tr.querySelector('.edit-item-code').value = item.product_code || '';
@@ -1024,9 +1211,11 @@ include_once 'includes/header.php';
         subtotal += lineTotal;
       });
       const discount = parseInt(document.getElementById('editDiscountAmount').value, 10) || 0;
-      const grandTotal = Math.max(0, subtotal - discount);
+      const returnAmount = editInvoiceReturnAmount;
+      const grandTotal = Math.max(0, subtotal - discount - returnAmount);
       const paid = parseInt(document.getElementById('editPaidAmount').value, 10) || 0;
       document.getElementById('editSubtotal').textContent = subtotal;
+      document.getElementById('editReturnAmount').textContent = returnAmount > 0 ? `-${returnAmount}` : '0';
       document.getElementById('editGrandTotal').textContent = grandTotal;
       document.getElementById('editDueAmount').textContent = Math.max(0, grandTotal - paid);
     }
