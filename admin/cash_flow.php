@@ -17,7 +17,7 @@ $today = new DateTimeImmutable('today');
 $today_value = $today->format('Y-m-d');
 $current_month = $today->format('Y-m');
 $current_year = $today->format('Y');
-$period = is_string($_GET['period'] ?? null) ? $_GET['period'] : 'today';
+$period = is_string($_GET['period'] ?? null) ? $_GET['period'] : 'month';
 $date_from = is_string($_GET['date_from'] ?? null) ? $_GET['date_from'] : $today_value;
 $date_to = is_string($_GET['date_to'] ?? null) ? $_GET['date_to'] : $today_value;
 $selected_month = is_string($_GET['month'] ?? null) ? $_GET['month'] : $current_month;
@@ -38,7 +38,7 @@ $parse_date = static function (string $value, string $format): ?DateTimeImmutabl
 };
 
 if (!in_array($period, ['today', 'custom', 'month', 'year', 'lifetime'], true)) {
-    $period = 'today';
+    $period = 'month';
     $filter_error = 'Choose a valid cash-flow period.';
 }
 
@@ -105,30 +105,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $entry_type = is_string($_POST['entry_type'] ?? null) ? $_POST['entry_type'] : '';
         $entry_date = is_string($_POST['entry_date'] ?? null) ? $_POST['entry_date'] : '';
+        $entry_time = is_string($_POST['entry_time'] ?? null) ? $_POST['entry_time'] : '';
         $title = trim((string)($_POST['title'] ?? ''));
         $amount = filter_var($_POST['amount'] ?? null, FILTER_VALIDATE_FLOAT);
         $note = trim((string)($_POST['note'] ?? ''));
+
         $valid_date = DateTime::createFromFormat('!Y-m-d', $entry_date);
+        $valid_time = preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $entry_time) === 1;
         $today = new DateTime('today');
 
         if (
             !in_array($entry_type, ['in', 'out'], true) ||
             !$valid_date || $valid_date->format('Y-m-d') !== $entry_date || $valid_date > $today ||
+            !$valid_time ||
             $title === '' || strlen($title) > 180 ||
             $amount === false || $amount <= 0 || $amount > 9999999999.99 ||
             strlen($note) > 500
         ) {
-            throw new InvalidArgumentException('Enter a valid type, title, amount, date and optional note.');
+            throw new InvalidArgumentException('Enter a valid type, title, amount, date, time and optional note.');
         }
 
         $insert = $pdo->prepare("
-            INSERT INTO cash_flow_entries
-                (entry_type, entry_date, title, amount, note, created_by_admin_id)
-            VALUES (:type, :date, :title, :amount, :note, :admin_id)
-        ");
+                                INSERT INTO cash_flow_entries
+                                    (entry_type, entry_date, entry_time, title, amount, note, created_by_admin_id)
+                                VALUES (:type, :date, :time, :title, :amount, :note, :admin_id)
+                            ");
         $insert->execute([
             ':type' => $entry_type,
             ':date' => $entry_date,
+            ':time' => $entry_time . ':00',
             ':title' => $title,
             ':amount' => round((float)$amount, 2),
             ':note' => $note !== '' ? $note : null,
@@ -206,8 +211,8 @@ $events = $pdo->query("
 
         UNION ALL
 
-        SELECT
-            CONCAT(cfe.entry_date, ' 00:00:00') AS event_date,
+       SELECT
+            CONCAT(cfe.entry_date, ' ', COALESCE(cfe.entry_time, '00:00:00')) AS event_date,
             cfe.title AS event_title,
             cfe.note AS event_note,
             cfe.entry_type AS event_type,
@@ -382,10 +387,10 @@ include_once __DIR__ . '/includes/header.php';
             </table>
         </div>
     </div>
-      
+
 </div>
 
-  <!-- <div class="d-flex gap-2">
+<!-- <div class="d-flex gap-2">
         <div class="">
             
                     <div class="small text-muted">Cash In for Period</div>
@@ -420,8 +425,19 @@ include_once __DIR__ . '/includes/header.php';
                             <option value="in">Cash in (other receipt)</option>
                         </select></div>
                     <div class="mb-3"><label class="form-label" for="entryTitle">Details</label><input class="form-control" id="entryTitle" name="title" maxlength="180" required placeholder="e.g. Shop rent / transport"></div>
-                    <div class="mb-3"><label class="form-label" for="entryAmount">Amount (৳)</label><input class="form-control" id="entryAmount" name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" required></div>
-                    <div class="mb-3"><label class="form-label" for="entryDate">Date</label><input class="form-control" id="entryDate" name="entry_date" type="date" value="<?= date('Y-m-d'); ?>" max="<?= date('Y-m-d'); ?>" required></div>
+                    <div class="mb-3"><label class="form-label" for="entryAmount">Amount (৳)</label><input class="form-control" id="entryAmount" name="amount" type="number" min="01" max="9999999999.99" step="1" required></div>
+
+                    <div class="mb-3 row g-2">
+                        <div class="col-6">
+                            <label class="form-label" for="entryDate">Date</label>
+                            <input class="form-control" id="entryDate" name="entry_date" type="date" value="<?= date('Y-m-d'); ?>" max="<?= date('Y-m-d'); ?>" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label" for="entryTime">Time</label>
+                            <input class="form-control" id="entryTime" name="entry_time" type="time" value="<?= date('H:i'); ?>" required>
+                        </div>
+                    </div>
+
                     <div><label class="form-label" for="entryNote">Note (optional)</label><input class="form-control" id="entryNote" name="note" maxlength="500"></div>
                 </div>
                 <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-success">Save Entry</button></div>
