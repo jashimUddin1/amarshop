@@ -364,59 +364,135 @@ include_once 'includes/header.php';
 .product-suggestion-item.active {
   background-color: rgba(25, 135, 84, 0.18);
 }
+
+/* Mobile-only compact refinements */
+@media (max-width: 767.98px) {
+  .summary-card-value {
+    font-size: 1.05rem !important;
+  }
+  .memo-header-bar {
+    flex-wrap: nowrap !important;
+    gap: 0.35rem !important;
+    padding: 0.5rem 0.6rem !important;
+  }
+  .memo-header-controls {
+    flex-wrap: nowrap !important;
+    gap: 0.4rem !important;
+  }
+  .memo-header-controls .form-check-input {
+    width: 2rem;
+    height: 1rem;
+  }
+  .memo-header-controls .btn {
+    padding: 0.2rem 0.45rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+  .mobile-compact-label {
+    font-size: 0.75rem;
+    margin-bottom: 0.2rem;
+    white-space: nowrap;
+  }
+  .mobile-compact-control {
+    font-size: 0.78rem;
+    padding: 0.3rem 0.4rem;
+  }
+  #saleItemsTable th,
+  #saleItemsTable td {
+    padding: 0.4rem 0.35rem;
+    font-size: 0.8rem;
+  }
+  .confirm-sale-btn {
+    font-size: 0.95rem !important;
+    padding: 0.55rem 0.85rem !important;
+  }
+}
+
+
+
+@media (max-width: 767.98px) {
+  .summary-row-one-line {
+    --bs-gutter-x: 0.25rem;
+    --bs-gutter-y: 0.25rem;
+  }
+  .summary-row-one-line .card-body {
+    padding: 0.35rem 0.2rem !important;
+  }
+  .summary-row-one-line .summary-label {
+    font-size: 0.56rem !important;
+    line-height: 1.1;
+  }
+  .summary-row-one-line .summary-val {
+    font-size: 0.78rem !important;
+    line-height: 1.15;
+  }
+  .summary-row-one-line .summary-cash-btn {
+    padding: 0.1rem 0.25rem !important;
+    font-size: 0.58rem !important;
+    margin-top: 0.15rem !important;
+  }
+}
 </style>
 
 <div class="sales-page-scroll-container px-2">
-  <div class="my-3">
-    <!-- Summary Cards -->
-    <div class="row g-1">
-      <div class="col-2">
-        <div class="card border-0 shadow-sm">
-          <div class="card-body py-3">
-            <div class="text-muted small">Today's Sales</div>
-            <div class="fs-4 fw-bold text-primary"><?= number_format((int)round((float)$sales_stats['today_sales']), 0); ?></div>
-          </div>
+<div class="my-3">
+  <div class="row g-2 row-cols-5 summary-row-one-line">
+    <div class="col">
+      <div class="card border-0 shadow-sm h-100">
+        <div class="card-body py-2 py-lg-3 px-2 px-lg-3">
+          <div class="text-muted small text-truncate summary-label">Today's Sales</div>
+          <div class="fs-5 fs-lg-4 fw-bold text-primary text-truncate summary-val"><?= number_format((int)round((float)$sales_stats['today_sales']), 0); ?></div>
         </div>
       </div>
-      <div class="col-2">
-        <div class="card border-0 shadow-sm">
-          <div class="card-body py-3">
-            <div class="text-muted small">Total Sales</div>
-            <div class="fs-4 fw-bold text-success"><?= number_format((int)round((float)$sales_stats['all_sales']), 0); ?></div>
-          </div>
-        </div>
-      </div>
-      <div class="col-3">
-        <div class="card border-0 shadow-sm">
-          <div class="card-body py-3">
-            <div class="text-muted small">Estimated Net Profit</div>
-            <div class="fs-4 fw-bold"><?= number_format($net_profit, 0); ?></div>
-          </div>
-        </div>
-      </div>
-      <div class="col-3">
-        <div class="card border-0 shadow-sm">
-          <div class="card-body py-3">
-            <div class="text-muted small">Total Baki (Due)</div>
-            <div class="fs-4 fw-bold"><strong class="text-danger"><?= number_format((int)round((float)$sales_stats['total_due']), 0); ?></strong></div>
-            
-          </div>
-        </div>
-      </div>
+    </div>
 
-      <div class="col-2">
-        <div class="card border-0 shadow-sm">
-          <div class="card-body py-3">
-            <div class="text-muted small">নগদান হিসাব</div>
-            <a href="cash_flow.php" class="btn btn-sm btn-outline-primary mt-2">
-              <i class="bi bi-cash-stack"></i> Cash Flow
-            </a>
-          </div>
+    <div class="col">
+      <div class="card border-0 shadow-sm h-100">
+        <div class="card-body py-2 py-lg-3 px-2 px-lg-3">
+          <div class="text-muted small text-truncate summary-label">Total Sales</div>
+          <div class="fs-5 fs-lg-4 fw-bold text-success text-truncate summary-val"><?= number_format((int)round((float)$sales_stats['all_sales']), 0); ?></div>
         </div>
       </div>
+    </div>
 
+    <div class="col">
+      <div class="card border-0 shadow-sm h-100">
+        <div class="card-body py-2 py-lg-3 px-2 px-lg-3">
+          <div class="text-muted small text-truncate summary-label">
+            <span class="d-none d-md-inline">Estimated Net Profit</span>
+            <span class="d-inline d-md-none">Net Profit</span>
+          </div>
+          <div class="fs-5 fs-lg-4 fw-bold text-truncate summary-val"><?= number_format($net_profit, 0); ?></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card border-0 shadow-sm h-100">
+        <div class="card-body py-2 py-lg-3 px-2 px-lg-3">
+          <div class="text-muted small text-truncate summary-label">
+            <span class="d-none d-md-inline">Total Baki (Due)</span>
+            <span class="d-inline d-md-none">Total Baki</span>
+          </div>
+          <div class="fs-5 fs-lg-4 fw-bold text-truncate summary-val"><strong class="text-danger"><?= number_format((int)round((float)$sales_stats['total_due']), 0); ?></strong></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card border-0 shadow-sm h-100">
+        <div class="card-body py-2 py-lg-3 px-2 px-lg-3">
+          <div class="text-muted small text-truncate summary-label "><span class="d-none d-md-inline">নগদান</span></div>
+          <a href="cash_flow.php" class="btn btn-sm btn-outline-primary mt-1 summary-cash-btn">
+            <i class="bi bi-cash-stack"></i>
+            <span class="d-none d-md-inline">Cash Flow</span>
+            <span class="d-inline d-md-none">Cash</span>
+          </a>
+        </div>
+      </div>
     </div>
   </div>
+</div>
 
   <!-- Alerts -->
   <?php if (isset($_SESSION['success'])): ?>
@@ -435,40 +511,63 @@ include_once 'includes/header.php';
 
   <!-- New Sale Form -->
   <div class="card border-0 shadow-sm mb-4">
-    <div class="card-header bg-success text-white fw-semibold d-flex justify-content-between align-items-center gap-2 flex-wrap">
-      <span><i class="bi bi-cart-plus"></i> New Sale Entry</span>
-      <div class="d-flex align-items-center justify-content-end gap-3 flex-wrap ms-auto">
-        <div class="form-check form-switch mb-0 d-flex align-items-center gap-2" title="Allows items missing from the catalog or currently out of stock">
-          <label class="form-check-label fw-semibold small" for="allowCustomItems">Allow custom items</label>
+    <div class="card-header bg-success text-white fw-semibold d-flex justify-content-between align-items-center gap-2 memo-header-bar">
+      <span class="text-nowrap">
+        <i class="bi bi-cart-plus"></i>
+        <span class="d-none d-md-inline">New Sale Entry</span>
+        <span class="d-inline d-md-none">New</span>
+      </span>
+      <div class="d-flex align-items-center justify-content-end gap-2 gap-md-3 ms-auto memo-header-controls">
+        <div class="form-check form-switch mb-0 d-flex align-items-center gap-1 gap-md-2" title="Allows items missing from the catalog or currently out of stock">
+          <label class="form-check-label fw-semibold small text-nowrap" for="allowCustomItems">
+            <span class="d-none d-md-inline">Allow custom items</span>
+            <span class="d-inline d-md-none">Custom</span>
+          </label>
           <input class="form-check-input m-0 border-light" type="checkbox" role="switch" id="allowCustomItems" name="allow_custom_items" value="1" form="saleForm">
         </div>
         <button type="button" class="btn btn-sm btn-light" onclick="addSaleRow(true)">
-          <i class="bi bi-plus-circle"></i> Add Item
+          <i class="bi bi-plus-circle"></i>
+          <span class="d-none d-md-inline">Add Item</span>
+          <span class="d-inline d-md-none">Add</span>
         </button>
       </div>
     </div>
+
     <div class="card-body">
       <form method="POST" action="cash_memo.php" id="saleForm" onsubmit="return validateSaleForm()">
         <input type="hidden" name="action" value="create_sale">
 
-        <div class="row g-3 mb-3">
-          <div class="col-3">
-            <label class="form-label" id="customerNameLabel">
-              Customer Name <span class="text-danger d-none" id="customerRequiredStar">* (বাকির জন্য আবশ্যক)</span>
+        <!-- Desktop: Name, Phone, Date, Note in 1 row | Mobile: Name, Phone, Date in 1 row, Note below -->
+        <div class="row g-2 g-md-3 mb-3">
+          <div class="col-4 col-md-3">
+            <label class="form-label mobile-compact-label" id="customerNameLabel">
+              <span class="d-none d-md-inline">Customer Name</span>
+              <span class="d-inline d-md-none">Name</span>
+              <span class="text-danger d-none" id="customerRequiredStar">* <span class="d-none d-md-inline">(বাকির জন্য আবশ্যক)</span></span>
             </label>
-            <input type="text" name="customer_name" id="customerNameInput" class="form-control" placeholder="Walk-in Customer">
+            <input type="text" name="customer_name" id="customerNameInput" class="form-control mobile-compact-control" placeholder="Walk-in Customer">
           </div>
-          <div class="col-3">
-            <label class="form-label">Customer Phone</label>
-            <input type="text" name="customer_phone" id="customerPhoneInput" class="form-control" placeholder="e.g. 017XXXXXXXX">
+
+          <div class="col-4 col-md-3">
+            <label class="form-label mobile-compact-label">
+              <span class="d-none d-md-inline">Customer Phone</span>
+              <span class="d-inline d-md-none">Phone</span>
+            </label>
+            <input type="text" name="customer_phone" id="customerPhoneInput" class="form-control mobile-compact-control" placeholder="e.g. 017XXXXXXXX">
           </div>
-          <div class="col-3">
-            <label class="form-label" for="saleDateInput">Sale Date</label>
-            <input type="date" name="sale_date" id="saleDateInput" class="form-control" value="<?= date('Y-m-d'); ?>" required>
+
+          <div class="col-4 col-md-3">
+            <label class="form-label mobile-compact-label" for="saleDateInput">
+              <span class="d-none d-md-inline">Sale Date</span>
+              <span class="d-inline d-md-none">Date</span>
+            </label>
+            <input type="date" name="sale_date" id="saleDateInput" class="form-control mobile-compact-control" value="<?= date('Y-m-d'); ?>" required>
           </div>
-          <div class="col-3">
+
+          <!-- Desktop Note -->
+          <div class="col-md-3 d-none d-md-block">
             <label class="form-label">Note (Optional)</label>
-            <input type="text" name="note" class="form-control" placeholder="Cash / bKash / Note">
+            <input type="text" name="note" id="noteInputDesktop" class="form-control" placeholder="Cash / bKash / Note" oninput="syncNoteInputs(this)">
           </div>
         </div>
 
@@ -476,9 +575,18 @@ include_once 'includes/header.php';
           <table class="table table-bordered align-middle mb-0" id="saleItemsTable">
             <thead>
               <tr>
-                <th style="width: 42%;">Search Product (Code or Name)</th>
-                <th style="width: 13%;" class="text-center">In Stock</th>
-                <th style="width: 15%;" class="text-end">Sell Price</th>
+                <th style="width: 42%;">
+                  <span class="d-none d-md-inline">Search Product (Code or Name)</span>
+                  <span class="d-inline d-md-none">Code</span>
+                </th>
+                <th style="width: 13%;" class="text-center">
+                  <span class="d-none d-md-inline">In Stock</span>
+                  <span class="d-inline d-md-none">Stock</span>
+                </th>
+                <th style="width: 15%;" class="text-end">
+                  <span class="d-none d-md-inline">Sell Price</span>
+                  <span class="d-inline d-md-none">Price</span>
+                </th>
                 <th style="width: 12%;" class="text-center">Qty</th>
                 <th style="width: 13%;" class="text-end">Total</th>
                 <th style="width: 5%;" class="text-center"></th>
@@ -489,7 +597,7 @@ include_once 'includes/header.php';
                 <td>
                   <div class="product-autocomplete-wrapper">
                     <input type="hidden" name="product_id[]" class="product-id-input" value="">
-                    <div class="input-group">
+                    <div class="input-group input-group-sm">
                       <span class="input-group-text"><i class="bi bi-search"></i></span>
                       <input
                         type="text"
@@ -511,10 +619,10 @@ include_once 'includes/header.php';
                   <span class="badge bg-secondary stock-badge">0</span>
                 </td>
                 <td>
-                  <input type="number" step="1" min="0" name="sell_price[]" class="form-control text-end price-input" value="0" oninput="recalculateTotals()" required>
+                  <input type="number" step="1" min="0" name="sell_price[]" class="form-control form-control-sm text-end price-input" value="0" oninput="recalculateTotals()" required>
                 </td>
                 <td>
-                  <input type="number" step="1" min="1" name="quantity[]" class="form-control text-center qty-input" value="1" oninput="recalculateTotals()" required>
+                  <input type="number" step="1" min="1" name="quantity[]" class="form-control form-control-sm text-center qty-input" value="1" oninput="recalculateTotals()" required>
                 </td>
                 <td class="text-end fw-bold row-total">0</td>
                 <td class="text-center">
@@ -529,10 +637,16 @@ include_once 'includes/header.php';
 
         <div class="row justify-content-between align-items-end g-3">
           <div class="col-md-6">
-            <button type="button" class="btn btn-outline-primary" onclick="addSaleRow(true)">
+            <!-- Mobile Note box placed in the left/bottom area as drawn -->
+            <div class="d-flex d-md-none align-items-center gap-2 mb-3">
+              <label for="noteInputMobile" class="form-label mb-0 fw-semibold text-success">Note:</label>
+              <input type="text" id="noteInputMobile" class="form-control form-control-sm border-success" placeholder="Cash / bKash / Note" oninput="syncNoteInputs(this)">
+            </div>
+            <button type="button" class="btn btn-outline-primary d-none d-md-inline" onclick="addSaleRow(true)">
               <i class="bi bi-plus-circle"></i> Add Another Item
             </button>
           </div>
+
           <div class="col-md-6 col-lg-5">
             <table class="table table-sm table-borderless mb-2">
               <tr>
@@ -560,8 +674,10 @@ include_once 'includes/header.php';
                 <td class="text-end fw-bold fs-5 text-danger" id="dueAmountDisplay">0</td>
               </tr>
             </table>
-            <button type="submit" class="btn btn-success btn-lg w-100 fw-semibold">
-              <i class="bi bi-check2-circle"></i> Confirm Sale & Deduct Stock
+            <button type="submit" class="btn btn-success btn-lg w-100 fw-semibold confirm-sale-btn">
+              <i class="bi bi-check2-circle"></i>
+              <span class="d-none d-md-inline">Confirm Sale & Deduct Stock</span>
+              <span class="d-inline d-md-none">Confirm</span>
             </button>
           </div>
         </div>
@@ -574,6 +690,13 @@ include_once 'includes/header.php';
 let searchDebounceTimer = null;
 let paidManuallyEdited = false;
 
+function syncNoteInputs(sourceInput) {
+  const desktopNote = document.getElementById('noteInputDesktop');
+  const mobileNote = document.getElementById('noteInputMobile');
+  if (desktopNote && sourceInput !== desktopNote) desktopNote.value = sourceInput.value;
+  if (mobileNote && sourceInput !== mobileNote) mobileNote.value = sourceInput.value;
+}
+
 function addSaleRow(focusInput = false) {
   const tbody = document.getElementById('saleItemsBody');
   const tr = document.createElement('tr');
@@ -582,7 +705,7 @@ function addSaleRow(focusInput = false) {
     <td>
       <div class="product-autocomplete-wrapper">
         <input type="hidden" name="product_id[]" class="product-id-input" value="">
-        <div class="input-group">
+        <div class="input-group input-group-sm">
           <span class="input-group-text"><i class="bi bi-search"></i></span>
           <input
             type="text"
@@ -604,10 +727,10 @@ function addSaleRow(focusInput = false) {
       <span class="badge bg-secondary stock-badge">0</span>
     </td>
     <td>
-      <input type="number" step="1" min="0" name="sell_price[]" class="form-control text-end price-input" value="0" oninput="recalculateTotals()" required>
+      <input type="number" step="1" min="0" name="sell_price[]" class="form-control form-control-sm text-end price-input" value="0" oninput="recalculateTotals()" required>
     </td>
     <td>
-      <input type="number" step="1" min="1" name="quantity[]" class="form-control text-center qty-input" value="1" oninput="recalculateTotals()" required>
+      <input type="number" step="1" min="1" name="quantity[]" class="form-control form-control-sm text-center qty-input" value="1" oninput="recalculateTotals()" required>
     </td>
     <td class="text-end fw-bold row-total">0</td>
     <td class="text-center">
@@ -896,15 +1019,15 @@ document.addEventListener('click', (e) => {
     document.querySelectorAll('.product-suggestions-list').forEach(box => {
       box.classList.add('d-none');
     });
-
-    document.getElementById('allowCustomItems').addEventListener('change', function () {
-      document.querySelectorAll('.product-search-input').forEach(input => {
-        input.placeholder = this.checked
-          ? 'Select a suggestion or enter a custom item name...'
-          : 'Type code or name (e.g. lungi-005 or Upohar)...';
-      });
-    });
   }
+});
+
+document.getElementById('allowCustomItems').addEventListener('change', function () {
+  document.querySelectorAll('.product-search-input').forEach(input => {
+    input.placeholder = this.checked
+      ? 'Select a suggestion or enter a custom item name...'
+      : 'Type code or name (e.g. lungi-005 or Upohar)...';
+  });
 });
 
 function escapeHtml(str) {
